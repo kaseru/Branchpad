@@ -1036,6 +1036,7 @@ impl Node {
                                                     div()
                                                         .id("cell")
                                                         .flex()
+                                                        .min_w_0()
                                                         .when(
                                                             align == ColumnumnAlign::Center,
                                                             |this| this.justify_center(),

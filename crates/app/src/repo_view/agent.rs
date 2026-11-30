@@ -2229,15 +2229,12 @@ impl RepoView {
                 let quote_cards: Vec<AnyElement> =
                     quotes.iter().map(|(h, b)| quote_card(h.as_deref(), b, None, p, cx).into_any_element()).collect();
                 let message = (!rest.trim().is_empty()).then(|| {
-                    v_flex()
-                        .gap_1()
-                        .children(rest.lines().map(|line| {
-                            div()
-                                .text_sm()
-                                .text_color(p.fg)
-                                .whitespace_normal()
-                                .child(line.to_string())
-                        }))
+                    // Tin của người dùng cũng bôi đen & copy được (Cmd+C), như tin của agent.
+                    div()
+                        .text_sm()
+                        .text_color(p.fg)
+                        .cursor_text()
+                        .child(selectable_md(format!("agent-user:{sid}:{i}"), rest.trim().to_string(), window, cx))
                 });
                 let body = v_flex().gap_2().children(thumbs).children(quote_cards).children(message);
                 h_flex()
@@ -2339,8 +2336,8 @@ impl RepoView {
                     }))
                     .into_any_element()
             }
-            AgentItem::Warning(s) => notice(IconName::CircleX, p.warning, s, p),
-            AgentItem::Error(s) => notice(IconName::CircleX, p.danger, s, p),
+            AgentItem::Warning(s) => notice(IconName::CircleX, p.warning, format!("agent-warn:{sid}:{i}"), s, p, window, cx),
+            AgentItem::Error(s) => notice(IconName::CircleX, p.danger, format!("agent-error:{sid}:{i}"), s, p, window, cx),
             // Mốc hết lượt: đường kẻ + nhãn trạng thái ở giữa, để biết rõ AI đã dừng.
             // Xin quyền: thẻ nổi bật với nút trả lời; trả lời xong chỉ còn một dòng kết quả.
             AgentItem::Permission { tool, detail, state, .. } => {
@@ -2473,8 +2470,18 @@ fn agent_avatar(kind: CliKind, size: f32, cx: &App) -> impl IntoElement {
         .child(Icon::new(agent_icon(kind)).size(px(size * 0.55)).text_color(color))
 }
 
-/// Khối thông báo (cảnh báo / lỗi) có icon, nền nhạt cùng màu.
-fn notice(icon: IconName, color: Hsla, text: &str, p: Pal) -> AnyElement {
+/// Một đoạn chữ trong chat có thể bôi đen & copy (Cmd+C): render markdown, bật chọn.
+/// `id` phải ổn định và duy nhất theo từng mục để trạng thái chọn không lẫn giữa các tin.
+fn selectable_md(id: impl Into<SharedString>, text: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> TextView {
+    let id: SharedString = id.into();
+    TextView::markdown(id, text.into(), window, cx)
+        .selectable(true)
+        // Kéo chọn được cả ở lề và khoảng đệm quanh chữ (không chỉ đúng trên chữ).
+        .selection_slop(px(48.), px(6.))
+}
+
+/// Khối thông báo (cảnh báo / lỗi) có icon, nền nhạt cùng màu; chữ bôi đen & copy được.
+fn notice(icon: IconName, color: Hsla, id: impl Into<SharedString>, text: &str, p: Pal, window: &mut Window, cx: &mut App) -> AnyElement {
     h_flex()
         .ml(px(30.))
         .px_2()
@@ -2487,7 +2494,7 @@ fn notice(icon: IconName, color: Hsla, text: &str, p: Pal) -> AnyElement {
         .bg(color.opacity(0.1))
         .text_xs()
         .child(Icon::new(icon).size_3p5().text_color(color).flex_none().mt(px(1.)))
-        .child(div().flex_1().min_w_0().text_color(p.fg).whitespace_normal().child(text.to_string()))
+        .child(div().flex_1().min_w_0().cursor_text().text_color(p.fg).child(selectable_md(id, text.to_string(), window, cx)))
         .into_any_element()
 }
 

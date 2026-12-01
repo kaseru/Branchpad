@@ -394,7 +394,7 @@ impl RepoView {
                                 let (icon, color) = file_icon(&name, false, false);
                                 let path = m.path.clone();
                                 list_row(("find-file", n), false, cx)
-                                    .h(px(30.))
+                                    .h(px(28.))
                                     .gap_1p5()
                                     .bg(secondary)
                                     .child(

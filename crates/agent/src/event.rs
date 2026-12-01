@@ -17,6 +17,8 @@ pub enum ToolKind {
 pub enum AgentEvent {
     /// Phiên đã bắt đầu; `session_id` dùng để hỏi tiếp (resume).
     Started { session_id: String },
+    /// Model CLI thực sự dùng cho lượt này (mã đầy đủ, ví dụ `claude-opus-5-5`), nếu CLI có báo.
+    Model(String),
     /// Đoạn trả lời của AI.
     Text(String),
     /// Đoạn suy nghĩ (hiện mờ).

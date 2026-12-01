@@ -150,6 +150,9 @@ impl LineParser for ClaudeParser {
                 if let Some(id) = v.get("session_id").and_then(Value::as_str) {
                     out.push(AgentEvent::Started { session_id: id.to_string() });
                 }
+                if let Some(m) = v.get("model").and_then(Value::as_str).filter(|m| !m.trim().is_empty()) {
+                    out.push(AgentEvent::Model(m.trim().to_string()));
+                }
             }
             Some("assistant") => {
                 let blocks = v.pointer("/message/content").and_then(Value::as_array);
@@ -261,6 +264,9 @@ mod tests {
     fn edit_session() {
         let ev = parse_all(include_str!("../tests/fixtures/claude_edit.jsonl"));
         assert_eq!(ev[0], AgentEvent::Started { session_id: "8f1c2d3e-0000-4000-8000-000000000001".into() });
+        // Dòng init có `model`: báo model thật CLI dùng (hiện cạnh số token ở cuối lượt).
+        assert_eq!(ev[1], AgentEvent::Model("claude-opus-5-5".into()));
+        let ev: Vec<AgentEvent> = ev.into_iter().filter(|e| !matches!(e, AgentEvent::Model(_))).collect();
         assert!(matches!(&ev[1], AgentEvent::Thinking(t) if t.starts_with("Need")));
         assert!(matches!(&ev[2], AgentEvent::Text(t) if t.contains("typo")));
         assert!(matches!(&ev[3], AgentEvent::ToolStart { kind: ToolKind::Read, detail, .. } if detail == "/tmp/demo/README.md"));
@@ -287,7 +293,7 @@ mod tests {
     #[test]
     fn error_result() {
         let ev = parse_all(include_str!("../tests/fixtures/claude_error.jsonl"));
-        assert!(matches!(&ev[1], AgentEvent::Finished { ok: false, summary, .. } if summary == "error_max_turns"));
+        assert!(matches!(&ev[2], AgentEvent::Finished { ok: false, summary, .. } if summary == "error_max_turns"));
     }
 
     #[test]

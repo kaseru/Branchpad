@@ -829,6 +829,7 @@ impl Workspace {
                         let unread = (!active).then_some(tab.unread).flatten();
                         h_flex()
                             .id(("repo-tab", i))
+                            .relative()
                             .h_full()
                             .px_3()
                             .gap_2()
@@ -867,7 +868,11 @@ impl Workspace {
                             .child(tab.name.clone())
                             .when_some(unread, |d, ok| {
                                 d.child(
+                                    // Absolute (góc trên-phải icon nhánh): có chấm hay không, tab vẫn rộng như nhau.
                                     div()
+                                        .absolute()
+                                        .top(px(5.))
+                                        .left(px(19.))
                                         .size(px(9.))
                                         .rounded_full()
                                         // Màu cố định, sáng hẳn: màu theme (success/danger) quá trầm trên nền tab tối.

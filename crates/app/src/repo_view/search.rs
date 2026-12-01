@@ -4,12 +4,14 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use branchpad_core::git::GrepMatch;
+use branchpad_core::git::{GrepMatch, GrepOpts};
+use regex::Regex;
 use gpui::{
     div, prelude::*, px, AnyElement, Context, Entity, FontWeight, HighlightStyle, MouseButton, MouseDownEvent,
     SharedString, StyledText, UniformListScrollHandle, Window,
 };
 use gpui_component::{
+    Selectable,
     button::{Button, ButtonVariants},
     h_flex,
     input::{Input, InputState},
@@ -31,6 +33,9 @@ pub struct FindState {
     results: Vec<GrepMatch>,
     /// Từ khóa của lần tìm đã cho ra `results` (để tô sáng).
     query: String,
+    opts: GrepOpts,
+    /// Regex dùng để tô sáng chỗ khớp (None khi biểu thức chưa hợp lệ).
+    highlight: Option<Regex>,
     searching: bool,
     /// Lần tìm gần nhất lỗi (git grep thất bại): hiện thông báo kèm nút thử lại.
     failed: Option<String>,
@@ -49,6 +54,8 @@ impl FindState {
             input,
             results: Vec::new(),
             query: String::new(),
+            opts: GrepOpts::default(),
+            highlight: None,
             searching: false,
             failed: None,
             searched: false,
@@ -96,34 +103,35 @@ enum FindRow {
     Match(usize),
 }
 
-/// Cắt dòng khớp để từ khóa luôn nằm trong vùng nhìn thấy, rồi tô sáng mọi chỗ khớp (không phân biệt hoa thường).
-fn match_snippet(text: &str, query: &str) -> (String, Vec<std::ops::Range<usize>>) {
+/// Regex tô sáng cho từ khóa: cùng tuỳ chọn với lần tìm (hoa thường, nguyên từ, regex).
+fn highlight_regex(query: &str, opts: GrepOpts) -> Option<Regex> {
+    let body = if opts.regex { query.to_string() } else { regex::escape(query) };
+    let body = if opts.whole_word { format!(r"\b(?:{body})\b") } else { body };
+    let flag = if opts.case_sensitive { "" } else { "(?i)" };
+    Regex::new(&format!("{flag}{body}")).ok()
+}
+
+/// Cắt dòng khớp để từ khóa đầu tiên luôn nằm trong vùng nhìn thấy, rồi tô sáng mọi chỗ khớp.
+fn match_snippet(text: &str, re: Option<&Regex>) -> (String, Vec<std::ops::Range<usize>>) {
     let text = text.trim();
-    let (lower, q) = (text.to_lowercase(), query.to_lowercase());
-    // to_lowercase có thể đổi độ dài byte (ký tự lạ): khi đó không tô sáng, tránh lệch vị trí.
-    if q.is_empty() || lower.len() != text.len() {
-        return (text.to_string(), Vec::new());
-    }
-    let first = lower.find(&q);
+    let Some(re) = re else { return (text.to_string(), Vec::new()) };
     let mut start = 0;
     let mut prefix = "";
-    if let Some(pos) = first {
-        if text[..pos].chars().count() > 24 {
+    if let Some(m) = re.find(text) {
+        if text[..m.start()].chars().count() > 24 {
             // Lùi 20 ký tự trước chỗ khớp đầu tiên.
-            start = text[..pos].char_indices().rev().nth(19).map_or(0, |(i, _)| i);
+            start = text[..m.start()].char_indices().rev().nth(19).map_or(0, |(i, _)| i);
             prefix = "…";
         }
     }
     let body = &text[start..];
     let mut out = format!("{prefix}{body}");
-    let mut ranges = Vec::new();
-    let lbody = &lower[start..];
-    let mut from = 0;
-    while let Some(p) = lbody[from..].find(&q) {
-        let s = from + p;
-        ranges.push(prefix.len() + s..prefix.len() + s + q.len());
-        from = s + q.len();
-    }
+    // Bỏ khớp rỗng (regex như `a*`) để không tô sáng vô nghĩa.
+    let mut ranges: Vec<_> = re
+        .find_iter(body)
+        .filter(|m| !m.is_empty())
+        .map(|m| prefix.len() + m.start()..prefix.len() + m.end())
+        .collect();
     // Dòng quá dài (file nén): chỉ giữ đầu dòng, bỏ các chỗ khớp nằm ngoài phần giữ lại.
     if out.len() > 400 {
         let mut cut = 400;
@@ -185,16 +193,19 @@ impl RepoView {
         self.find.searching = true;
         cx.notify();
         let q = query.clone();
+        let opts = self.find.opts;
         self.spawn_git(
             None,
             cx,
             // Gói lỗi vào kết quả: nếu để lỗi thoát ra ngoài thì `searching` kẹt mãi ở trạng thái đang tìm.
-            move |r| Ok(r.grep(&q, FIND_LIMIT).map_err(|e| e.to_string())),
+            move |r| Ok(r.grep(&q, opts, FIND_LIMIT).map_err(|e| e.to_string())),
             move |this, outcome, _| {
                 if this.find.generation != generation {
                     return;
                 }
                 this.find.searching = false;
+                this.find.highlight = highlight_regex(&query, opts);
+                this.find.opts = opts;
                 this.find.query = query;
                 this.find.searched = true;
                 this.find.collapsed.clear();
@@ -290,13 +301,30 @@ impl RepoView {
         } else if has_results && f.results.len() >= FIND_LIMIT {
             t!("overlay.find.limit", n = FIND_LIMIT).into()
         } else if has_results {
-            t!("overlay.find.summary", n = f.results.len(), files = f.file_count()).into()
+            match (f.results.len(), f.file_count()) {
+                (1, _) => t!("overlay.find.summary_one").to_string(),
+                (n, 1) => t!("overlay.find.summary_one_file", n = n).to_string(),
+                (n, files) => t!("overlay.find.summary", n = n, files = files).to_string(),
+            }
+            .into()
         } else {
             SharedString::default()
         };
         let all_collapsed = has_results && f.collapsed.len() >= f.file_count();
         let workdir = self.repo.workdir().to_path_buf();
 
+        let opts = f.opts;
+        let toggle = |id: &'static str, label: &'static str, tip: String, on: bool, apply: fn(&mut GrepOpts)| {
+            let mut b = Button::new(id).label(label).xsmall().ghost().selected(on).tooltip(tip);
+            if on {
+                b = b.primary();
+            }
+            b.font_family(MONO).on_click(cx.listener(move |this, _, _, cx| {
+                apply(&mut this.find.opts);
+                let q = this.find.input.read(cx).value().to_string();
+                this.run_find(q, cx);
+            }))
+        };
         let header = v_flex()
             .px_2()
             .pt_2()
@@ -305,19 +333,16 @@ impl RepoView {
             .flex_none()
             .border_b_1()
             .border_color(border)
+            .child(Input::new(&f.input).small().cleanable(true))
             .child(
                 h_flex()
-                    .h(px(20.))
+                    .h(px(22.))
+                    .gap_0p5()
                     .items_center()
-                    .gap_1()
-                    .child(Icon::new(IconName::Search).size_4().text_color(primary))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(t!("overlay.find.title")),
-                    )
+                    .child(div().flex_1().min_w_0().truncate().text_xs().text_color(muted).child(summary))
+                    .child(toggle("find-case", "Aa", t!("overlay.find.opt_case").to_string(), opts.case_sensitive, |o| o.case_sensitive = !o.case_sensitive))
+                    .child(toggle("find-word", "ab", t!("overlay.find.opt_word").to_string(), opts.whole_word, |o| o.whole_word = !o.whole_word))
+                    .child(toggle("find-regex", ".*", t!("overlay.find.opt_regex").to_string(), opts.regex, |o| o.regex = !o.regex))
                     .when(has_results, |d| {
                         d.child(
                             Button::new("find-toggle-all")
@@ -336,27 +361,21 @@ impl RepoView {
                                 })),
                         )
                     }),
-            )
-            .child(
-                Input::new(&f.input)
-                    .small()
-                    .cleanable(true),
-            )
-            .child(div().h(px(14.)).text_xs().text_color(muted).child(summary));
+            );
 
         let body: AnyElement = if !has_results {
             self.render_find_empty(cx)
         } else {
-            let query = f.query.clone();
+            let highlight = f.highlight.clone();
             let scroll = f.scroll.clone();
             gpui::uniform_list(
                 "find-results",
                 count,
                 cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
                     let rows = this.find.rows();
-                    let (muted, primary, border, warning, secondary) = {
+                    let (muted, primary, warning, secondary) = {
                         let t = cx.theme();
-                        (t.muted_foreground, t.primary, t.border, t.warning, t.secondary)
+                        (t.muted_foreground, t.primary, t.warning, t.secondary)
                     };
                     range
                         .filter_map(|n| rows.get(n).map(|r| (n, r)))
@@ -406,11 +425,11 @@ impl RepoView {
                                 let selected = this.find.selected == Some(i);
                                 let abs = workdir.join(&m.path);
                                 let line = m.line_no;
-                                let (snippet, ranges) = match_snippet(&m.text, &query);
+                                let (snippet, ranges) = match_snippet(&m.text, highlight.as_ref());
                                 let hl = HighlightStyle {
                                     color: Some(if selected { gpui::white() } else { warning }),
                                     font_weight: Some(FontWeight::BOLD),
-                                    background_color: Some(warning.opacity(0.22)),
+                                    background_color: Some(warning.opacity(if selected { 0.45 } else { 0.30 })),
                                     ..Default::default()
                                 };
                                 let text = StyledText::new(snippet).with_highlights(ranges.into_iter().map(|r| (r, hl)));
@@ -418,7 +437,7 @@ impl RepoView {
                                     .pl(px(14.))
                                     .gap_0()
                                     // Đường dẫn dọc nối các dòng khớp với file như cây thư mục.
-                                    .child(div().w(px(1.)).h_full().flex_none().bg(border))
+                                    .child(div().w(px(1.)).h_full().flex_none().bg(muted.opacity(0.35)))
                                     .child(
                                         div()
                                             .w(px(34.))
@@ -466,19 +485,30 @@ impl RepoView {
 
 #[cfg(test)]
 mod tests {
-    use super::match_snippet;
+    use super::{highlight_regex, match_snippet};
+    use branchpad_core::git::GrepOpts;
 
     #[test]
     fn highlights_case_insensitive() {
-        let (t, r) = match_snippet("  let Foo = foo();", "foo");
+        let re = highlight_regex("foo", GrepOpts::default());
+        let (t, r) = match_snippet("  let Foo = foo();", re.as_ref());
         assert_eq!(t, "let Foo = foo();");
         assert_eq!(r, vec![4..7, 10..13]);
     }
 
     #[test]
+    fn whole_word_and_case() {
+        let opts = GrepOpts { case_sensitive: true, whole_word: true, regex: false };
+        let re = highlight_regex("foo", opts);
+        let (_, r) = match_snippet("foo foobar Foo", re.as_ref());
+        assert_eq!(r, vec![0..3]);
+    }
+
+    #[test]
     fn long_and_unicode_lines_do_not_panic() {
         let line = format!("{}đây là foo {}", "ă".repeat(60), "é".repeat(500));
-        let (t, r) = match_snippet(&line, "foo");
+        let re = highlight_regex("foo", GrepOpts::default());
+        let (t, r) = match_snippet(&line, re.as_ref());
         assert!(t.starts_with('…'));
         for x in r {
             assert_eq!(&t[x], "foo");

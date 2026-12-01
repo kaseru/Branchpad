@@ -64,6 +64,14 @@ pub fn parse_blame(text: &str) -> Vec<BlameLine> {
     out
 }
 
+/// Tuỳ chọn tìm chữ như VSCode: phân biệt hoa thường (Aa), nguyên từ (ab), biểu thức chính quy (.*).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GrepOpts {
+    pub case_sensitive: bool,
+    pub whole_word: bool,
+    pub regex: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GrepMatch {
     pub path: String,
@@ -99,26 +107,25 @@ impl Repo {
         Ok(parse_blame(&self.run(&args)?))
     }
 
-    /// Tìm chữ (không phân biệt hoa thường) trong file đã theo dõi và file mới,
-    /// bỏ qua file trong .gitignore và file nhị phân.
-    pub fn grep(&self, pattern: &str, limit: usize) -> Result<Vec<GrepMatch>> {
+    /// Tìm chữ trong file đã theo dõi và file mới, bỏ qua file trong .gitignore và file nhị phân.
+    pub fn grep(&self, pattern: &str, opts: GrepOpts, limit: usize) -> Result<Vec<GrepMatch>> {
         if pattern.is_empty() {
             return Ok(Vec::new());
         }
         // Mã 1 = không có kết quả.
         let out = self.run_bytes(
-            &[
-                "grep",
-                "-n",
-                "-I",
-                "-z",
-                "-i",
-                "--untracked",
-                "--fixed-strings",
-                "--no-color",
-                "-e",
-                pattern,
-            ],
+            &{
+                let mut args = vec!["grep", "-n", "-I", "-z", "--untracked", "--no-color"];
+                if !opts.case_sensitive {
+                    args.push("-i");
+                }
+                if opts.whole_word {
+                    args.push("-w");
+                }
+                args.push(if opts.regex { "-E" } else { "--fixed-strings" });
+                args.extend(["-e", pattern]);
+                args
+            },
             &[0, 1],
         )?;
         Ok(parse_grep(&String::from_utf8_lossy(&out), limit))

@@ -689,6 +689,7 @@ dependencies = [
  "gpui-component-assets",
  "objc",
  "raw-window-handle",
+ "regex",
  "serde_json",
  "winresource",
 ]

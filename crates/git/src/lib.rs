@@ -14,7 +14,7 @@ mod runner;
 mod stash;
 mod status;
 
-pub use blame::{parse_blame, parse_grep, BlameLine, GrepMatch};
+pub use blame::{parse_blame, parse_grep, BlameLine, GrepMatch, GrepOpts};
 pub use conflict::{
     conflict_count, parse_conflicts, render_markers, resolve, ConflictBlock, ConflictPart,
     Resolution,

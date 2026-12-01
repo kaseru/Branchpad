@@ -1148,8 +1148,6 @@ impl RepoView {
             list(s.list.clone(), cx.processor(move |this, ix: usize, window, cx| this.render_agent_row(sid, ix, window, cx)))
                 .flex_1()
                 .min_h_0()
-                .px_6()
-                .pt_3()
                 .into_any_element()
         };
         v_flex().size_full().bg(p.bg).child(body).into_any_element()
@@ -1216,7 +1214,7 @@ impl RepoView {
             }
         };
         // Khoảng cách giữa các dòng (danh sách không có `gap`).
-        div().w_full().pb_3().child(el).into_any_element()
+        div().w_full().px_6().pb_3().when(ix == 0, |d| d.pt_3()).child(el).into_any_element()
     }
 
     /// Thanh tab các phiên: icon agent + tên phiên + trạng thái + đóng; nút "+" và nút ẩn panel.

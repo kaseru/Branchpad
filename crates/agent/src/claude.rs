@@ -38,11 +38,22 @@ pub(crate) fn command(opts: &RunOptions) -> Command {
     for dir in crate::image_dirs(&opts.images) {
         cmd.arg("--add-dir").arg(dir);
     }
+    // Mỗi lượt chat là một tiến trình `claude -p` riêng: hết lượt là tiến trình chết, job nền bị
+    // giết và thông báo "xong" không bao giờ tới. Tắt tác vụ nền + dặn agent chạy foreground.
+    cmd.env("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1");
+    cmd.args(["--append-system-prompt", NO_BACKGROUND_PROMPT]);
     if let Some(token) = &opts.oauth_token {
         cmd.env(crate::CLAUDE_TOKEN_ENV, token.expose());
     }
     cmd
 }
+
+/// Chỉ dẫn thêm vào system prompt: không chạy lệnh dài ở nền rồi kết thúc lượt.
+const NO_BACKGROUND_PROMPT: &str = "This session is non-interactive and ends when your turn ends. \
+Never run commands in the background (no run_in_background, no trailing &) and never end a turn \
+saying you will wait for a completion notification: none will arrive and the job is killed. \
+Run builds, tests and other long commands in the foreground, wait for them to finish, and report \
+the actual result in the same turn.";
 
 /// Hỏi quyền trong chat. Vẫn bật khi đã cho chạy shell: Bash không hỏi nữa (`--allowedTools`),
 /// còn thao tác khác (ghi file ngoài repo, WebFetch…) hiện hộp hỏi thay vì bị từ chối ngầm.

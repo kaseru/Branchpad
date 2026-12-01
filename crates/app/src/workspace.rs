@@ -74,6 +74,9 @@ struct RepoTab {
     path: PathBuf,
     name: SharedString,
     view: Entity<RepoView>,
+    /// AI đã trả lời xong trong lúc tab không được mở: chấm dấu trên tab cho tới khi mở lại.
+    /// `Some(true)` = xong, `Some(false)` = có lỗi, `None` = không có gì mới.
+    unread: Option<bool>,
     _sub: Subscription,
 }
 
@@ -253,15 +256,17 @@ impl Workspace {
         let sub = cx.subscribe_in(
             &view,
             window,
-            |this, _, event: &RepoViewEvent, window, cx| match event {
+            |this, view, event: &RepoViewEvent, window, cx| match event {
                 RepoViewEvent::OpenRepository(path) => this.open_path(path.clone(), window, cx),
                 RepoViewEvent::AgentWidthChanged(width) => this.set_agent_width(*width, cx),
+                RepoViewEvent::AgentFinished { ok } => this.on_agent_finished(view, *ok, cx),
             },
         );
         self.tabs.push(RepoTab {
             path: root,
             name,
             view,
+            unread: None,
             _sub: sub,
         });
         Ok(self.tabs.len() - 1)
@@ -396,9 +401,23 @@ impl Workspace {
     fn select(&mut self, i: usize, cx: &mut Context<Self>) {
         if i < self.tabs.len() && i != self.active {
             self.active = i;
+            // Mở tab là đã thấy câu trả lời: bỏ dấu báo.
+            self.tabs[i].unread = None;
             self.persist(cx);
             cx.notify();
         }
+    }
+
+    /// AI của một tab repo vừa trả lời xong: chấm dấu báo nếu đó không phải tab đang mở.
+    fn on_agent_finished(&mut self, view: &Entity<RepoView>, ok: bool, cx: &mut Context<Self>) {
+        let Some(i) = self.tabs.iter().position(|t| t.view.entity_id() == view.entity_id()) else {
+            return;
+        };
+        if i == self.active {
+            return;
+        }
+        self.tabs[i].unread = Some(ok);
+        cx.notify();
     }
 
     fn open_repository(&mut self, _: &OpenRepository, window: &mut Window, cx: &mut Context<Self>) {
@@ -806,6 +825,8 @@ impl Workspace {
                         let active = i == self.active;
                         let hover_bg = t.tab_active.opacity(0.6);
                         let drag_border = t.primary;
+                        // Dấu báo AI trả lời xong (chỉ khi tab không mở): xanh = xong, đỏ = lỗi.
+                        let unread = (!active).then_some(tab.unread).flatten();
                         h_flex()
                             .id(("repo-tab", i))
                             .h_full()
@@ -844,6 +865,14 @@ impl Workspace {
                             )
                             .child(Icon::new(BpIcon::Branch).size_3().text_color(if active { t.primary } else { t.muted_foreground }))
                             .child(tab.name.clone())
+                            .when_some(unread, |d, ok| {
+                                d.child(
+                                    div()
+                                        .size(px(7.))
+                                        .rounded_full()
+                                        .bg(if ok { t.success } else { t.danger }),
+                                )
+                            })
                             .child(
                                 div()
                                     .id(("repo-tab-close", i))

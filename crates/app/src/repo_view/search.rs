@@ -314,35 +314,42 @@ impl RepoView {
         let workdir = self.repo.workdir().to_path_buf();
 
         let opts = f.opts;
+        // Ba nút lọc nằm ngay trong ô nhập (như VSCode); bật thì nền nhấn nhạt.
         let toggle = |id: &'static str, label: &'static str, tip: String, on: bool, apply: fn(&mut GrepOpts)| {
-            let mut b = Button::new(id).label(label).xsmall().ghost().selected(on).tooltip(tip);
-            if on {
-                b = b.primary();
-            }
-            b.font_family(MONO).on_click(cx.listener(move |this, _, _, cx| {
-                apply(&mut this.find.opts);
-                let q = this.find.input.read(cx).value().to_string();
-                this.run_find(q, cx);
-            }))
+            Button::new(id)
+                .label(label)
+                .xsmall()
+                .ghost()
+                .selected(on)
+                .font_family(MONO)
+                .tooltip(tip)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    apply(&mut this.find.opts);
+                    let q = this.find.input.read(cx).value().to_string();
+                    this.run_find(q, cx);
+                }))
         };
+        let toggles = h_flex()
+            .gap_0p5()
+            .child(toggle("find-case", "Aa", t!("overlay.find.opt_case").to_string(), opts.case_sensitive, |o| o.case_sensitive = !o.case_sensitive))
+            .child(toggle("find-word", "ab", t!("overlay.find.opt_word").to_string(), opts.whole_word, |o| o.whole_word = !o.whole_word))
+            .child(toggle("find-regex", ".*", t!("overlay.find.opt_regex").to_string(), opts.regex, |o| o.regex = !o.regex));
         let header = v_flex()
             .px_2()
             .pt_2()
-            .pb_1p5()
-            .gap_1p5()
+            .pb_2()
+            .gap_2()
             .flex_none()
             .border_b_1()
             .border_color(border)
-            .child(Input::new(&f.input).small().cleanable(true))
+            .child(Input::new(&f.input).small().cleanable(true).suffix(toggles))
             .child(
                 h_flex()
-                    .h(px(22.))
-                    .gap_0p5()
+                    .h(px(20.))
+                    .px_0p5()
+                    .gap_1()
                     .items_center()
                     .child(div().flex_1().min_w_0().truncate().text_xs().text_color(muted).child(summary))
-                    .child(toggle("find-case", "Aa", t!("overlay.find.opt_case").to_string(), opts.case_sensitive, |o| o.case_sensitive = !o.case_sensitive))
-                    .child(toggle("find-word", "ab", t!("overlay.find.opt_word").to_string(), opts.whole_word, |o| o.whole_word = !o.whole_word))
-                    .child(toggle("find-regex", ".*", t!("overlay.find.opt_regex").to_string(), opts.regex, |o| o.regex = !o.regex))
                     .when(has_results, |d| {
                         d.child(
                             Button::new("find-toggle-all")
@@ -387,6 +394,7 @@ impl RepoView {
                                 let (icon, color) = file_icon(&name, false, false);
                                 let path = m.path.clone();
                                 list_row(("find-file", n), false, cx)
+                                    .h(px(30.))
                                     .gap_1p5()
                                     .bg(secondary)
                                     .child(
@@ -434,6 +442,7 @@ impl RepoView {
                                 };
                                 let text = StyledText::new(snippet).with_highlights(ranges.into_iter().map(|r| (r, hl)));
                                 list_row(("find-match", n), selected, cx)
+                                    .h(px(28.))
                                     .pl(px(14.))
                                     .gap_0()
                                     // Đường dẫn dọc nối các dòng khớp với file như cây thư mục.

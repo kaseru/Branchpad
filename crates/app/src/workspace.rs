@@ -102,6 +102,9 @@ pub struct Workspace {
     opening: usize,
     /// Đang khôi phục các repo của lần trước lúc mở app: hiện màn hình khởi động thay cho màn chào mừng.
     booting: Option<usize>,
+    /// Số lượt AI xong ở tab đang mở khi cửa sổ không được chú ý (tính vào badge Dock).
+    away_done: usize,
+    _activation: Subscription,
     _appearance: Subscription,
     _agent_subs: Vec<Subscription>,
     _quit: Option<Subscription>,
@@ -161,6 +164,14 @@ impl Workspace {
             agent_save: None,
             opening: 0,
             booting: None,
+            away_done: 0,
+            _activation: cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() && this.away_done > 0 {
+                    this.away_done = 0;
+                    this.update_dock_badge();
+                }
+                let _ = cx;
+            }),
             _appearance: appearance,
             _agent_subs: agent_subs,
             _quit: None,
@@ -259,7 +270,7 @@ impl Workspace {
             |this, view, event: &RepoViewEvent, window, cx| match event {
                 RepoViewEvent::OpenRepository(path) => this.open_path(path.clone(), window, cx),
                 RepoViewEvent::AgentWidthChanged(width) => this.set_agent_width(*width, cx),
-                RepoViewEvent::AgentFinished { ok } => this.on_agent_finished(view, *ok, cx),
+                RepoViewEvent::AgentFinished { ok } => this.on_agent_finished(view, *ok, window, cx),
             },
         );
         self.tabs.push(RepoTab {
@@ -403,21 +414,34 @@ impl Workspace {
             self.active = i;
             // Mở tab là đã thấy câu trả lời: bỏ dấu báo.
             self.tabs[i].unread = None;
+            self.update_dock_badge();
             self.persist(cx);
             cx.notify();
         }
     }
 
     /// AI của một tab repo vừa trả lời xong: chấm dấu báo nếu đó không phải tab đang mở.
-    fn on_agent_finished(&mut self, view: &Entity<RepoView>, ok: bool, cx: &mut Context<Self>) {
+    fn on_agent_finished(&mut self, view: &Entity<RepoView>, ok: bool, window: &Window, cx: &mut Context<Self>) {
         let Some(i) = self.tabs.iter().position(|t| t.view.entity_id() == view.entity_id()) else {
             return;
         };
         if i == self.active {
+            // Đang xem tab này: chỉ báo ở Dock khi cửa sổ không phải cửa sổ chính.
+            if !window.is_window_active() {
+                self.away_done += 1;
+                self.update_dock_badge();
+            }
             return;
         }
         self.tabs[i].unread = Some(ok);
+        self.update_dock_badge();
         cx.notify();
+    }
+
+    /// Badge trên icon Dock (macOS): số lượt AI đã xong mà người dùng chưa xem.
+    fn update_dock_badge(&self) {
+        let n = self.tabs.iter().filter(|t| t.unread.is_some()).count() + self.away_done;
+        set_dock_badge(n);
     }
 
     fn open_repository(&mut self, _: &OpenRepository, window: &mut Window, cx: &mut Context<Self>) {
@@ -1236,3 +1260,25 @@ fn set_window_movable(window: &Window, movable: bool) {
 
 #[cfg(not(target_os = "macos"))]
 fn set_window_movable(_: &Window, _: bool) {}
+
+/// macOS: đặt chữ badge trên icon Dock (`-[NSDockTile setBadgeLabel:]`); 0 thì xoá.
+#[cfg(target_os = "macos")]
+fn set_dock_badge(count: usize) {
+    use objc::{class, msg_send, runtime::Object, sel, sel_impl};
+    use std::ffi::CString;
+    // SAFETY: gọi trên luồng giao diện; NSApp và dockTile luôn tồn tại khi app đang chạy.
+    unsafe {
+        let app: *mut Object = msg_send![class!(NSApplication), sharedApplication];
+        let tile: *mut Object = msg_send![app, dockTile];
+        let label: *mut Object = if count == 0 {
+            std::ptr::null_mut()
+        } else {
+            let c = CString::new(count.to_string()).unwrap();
+            msg_send![class!(NSString), stringWithUTF8String: c.as_ptr()]
+        };
+        let _: () = msg_send![tile, setBadgeLabel: label];
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn set_dock_badge(_: usize) {}

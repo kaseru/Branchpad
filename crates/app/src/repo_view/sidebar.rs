@@ -269,10 +269,23 @@ impl RepoView {
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.switch_sidebar(SidebarTab::Files, cx);
                 })),
+            )
+            .child(
+                nav_item(
+                    "sb-search",
+                    IconName::Search.into(),
+                    t!("sidebar.tab.search").into(),
+                    0,
+                    self.sidebar == SidebarTab::Search,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.switch_sidebar(SidebarTab::Search, cx);
+                })),
             );
 
         let body = match self.sidebar {
             SidebarTab::Files => self.render_files(cx),
+            SidebarTab::Search => self.render_search(cx),
             SidebarTab::Changes => self.render_changes(window, cx),
             SidebarTab::Git => self.render_git(cx),
         };

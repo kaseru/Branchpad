@@ -7,6 +7,7 @@ mod detail;
 mod history;
 mod keys;
 mod overlay;
+mod search;
 mod sidebar;
 
 use std::collections::BTreeSet;
@@ -65,6 +66,7 @@ pub enum RepoViewEvent {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SidebarTab {
     Files,
+    Search,
     Changes,
     Git,
 }
@@ -239,6 +241,7 @@ pub struct RepoView {
     agent_layout_gen: usize,
 
     overlay: Overlay,
+    find: search::FindState,
     busy: Option<SharedString>,
     error: Option<String>,
     info: Option<String>,
@@ -261,6 +264,8 @@ impl RepoView {
         let search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(t!("repo.search.placeholder"))
         });
+        let find_input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("overlay.find.placeholder")));
+        let find = search::FindState::new(find_input.clone());
         let commit_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .multi_line()
@@ -273,6 +278,12 @@ impl RepoView {
                 let q = input.read(cx).value().to_string();
                 this.filter = LogFilter::parse(&q);
                 this.reload_history(cx);
+            }
+        }));
+        subs.push(cx.subscribe_in(&find_input, window, |this, input, ev: &InputEvent, _, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. }) {
+                let q = input.read(cx).value().to_string();
+                this.run_find(q, cx);
             }
         }));
         subs.push(cx.subscribe_in(&commit_input, window, |this, _, ev: &InputEvent, window, cx| {
@@ -403,6 +414,7 @@ impl RepoView {
             agent_width: 360.0,
             agent_layout_gen: 0,
             overlay: Overlay::None,
+            find,
             busy: None,
             error: None,
             info: None,
@@ -988,7 +1000,7 @@ impl RepoView {
     /// (bấm mở file là hiện lại).
     pub(crate) fn switch_sidebar(&mut self, tab: SidebarTab, cx: &mut Context<Self>) {
         self.sidebar = tab;
-        if tab != SidebarTab::Files && !self.editor.read(cx).has_tabs() {
+        if !matches!(tab, SidebarTab::Files | SidebarTab::Search) && !self.editor.read(cx).has_tabs() {
             self.show_editor = false;
         }
         cx.notify();
@@ -996,7 +1008,7 @@ impl RepoView {
 
     /// The middle column (history + details) is hidden in the Files tab so the editor gets the room.
     pub(crate) fn center_visible(&self) -> bool {
-        self.sidebar != SidebarTab::Files || self.force_center
+        !matches!(self.sidebar, SidebarTab::Files | SidebarTab::Search) || self.force_center
     }
 
     fn on_toggle_editor(&mut self, _: &ToggleEditor, _: &mut Window, cx: &mut Context<Self>) {
@@ -1032,7 +1044,7 @@ impl RepoView {
 
     pub(crate) fn on_toggle_center(&mut self, _: &ToggleCenter, _: &mut Window, cx: &mut Context<Self>) {
         self.force_center = !self.force_center;
-        if self.sidebar == SidebarTab::Files && !self.force_center {
+        if matches!(self.sidebar, SidebarTab::Files | SidebarTab::Search) && !self.force_center {
             self.show_editor = true;
         }
         cx.notify();
@@ -1065,6 +1077,7 @@ impl RepoView {
         let (agent_sessions, agent_active) = self.agent.open_sessions();
         let sidebar = match self.sidebar {
             SidebarTab::Files => "files",
+            SidebarTab::Search => "search",
             SidebarTab::Changes => "changes",
             SidebarTab::Git => "git",
         };
@@ -1089,6 +1102,7 @@ impl RepoView {
         }
         match state.sidebar.as_str() {
             "files" => self.sidebar = SidebarTab::Files,
+            "search" => self.sidebar = SidebarTab::Search,
             "changes" => self.sidebar = SidebarTab::Changes,
             "git" => self.sidebar = SidebarTab::Git,
             _ => {}

@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use branchpad_core::{fuzzy_filter, git::GrepMatch};
+use branchpad_core::fuzzy_filter;
 use gpui::{
     div, prelude::*, px, AnyElement, App, Context, Entity, Hsla, MouseButton, MouseDownEvent, SharedString,
     Subscription, Window,
@@ -17,9 +17,9 @@ use gpui_component::{
 };
 
 use super::RepoView;
-use crate::actions::{FindInFiles, GotoLine, QuickOpen};
+use crate::actions::{GotoLine, QuickOpen};
 use crate::icons::BpIcon;
-use crate::ui::{list_row, split_path, MONO};
+use crate::ui::{list_row, split_path};
 
 /// Trả về (Icon, Màu, Nhãn loại, Hint mô tả) cho từng loại modal prompt.
 fn prompt_meta(kind: &PromptKind, cx: &App) -> (Icon, Hsla, &'static str, Option<String>) {
@@ -171,23 +171,14 @@ pub(crate) fn direct_path(query: &str, root: &Path) -> Option<(PathBuf, Option<u
     })
 }
 
-pub struct FindState {
-    input: Entity<InputState>,
-    results: Vec<GrepMatch>,
-    searching: bool,
-    _sub: Subscription,
-}
-
 pub enum Overlay {
     None,
     Prompt(Prompt),
     QuickOpen(QuickOpenState),
-    Find(FindState),
 }
 
 /// Số kết quả tối đa.
 const QUICK_OPEN_LIMIT: usize = 60;
-const FIND_LIMIT: usize = 2000;
 
 impl RepoView {
     pub(crate) fn open_prompt(
@@ -417,43 +408,6 @@ impl RepoView {
         self.open_in_editor(path, None, window, cx);
     }
 
-    pub(super) fn on_find_in_files(&mut self, _: &FindInFiles, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(t!("overlay.find.placeholder"))
-        });
-        let sub = cx.subscribe_in(&input, window, |this, input, ev: &InputEvent, _, cx| {
-            if matches!(ev, InputEvent::PressEnter { .. }) {
-                let q = input.read(cx).value().to_string();
-                this.run_find(q, cx);
-            }
-        });
-        input.update(cx, |s, cx| s.focus(window, cx));
-        self.overlay = Overlay::Find(FindState {
-            input,
-            results: Vec::new(),
-            searching: false,
-            _sub: sub,
-        });
-        cx.notify();
-    }
-
-    fn run_find(&mut self, query: String, cx: &mut Context<Self>) {
-        let Overlay::Find(f) = &mut self.overlay else { return };
-        f.searching = true;
-        cx.notify();
-        self.spawn_git(
-            None,
-            cx,
-            move |r| r.grep(&query, FIND_LIMIT),
-            |this, results, _| {
-                if let Overlay::Find(f) = &mut this.overlay {
-                    f.results = results;
-                    f.searching = false;
-                }
-            },
-        );
-    }
-
     pub(super) fn render_overlay(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = cx.theme();
         let (border, muted) = (t.border, t.muted_foreground);
@@ -528,78 +482,6 @@ impl RepoView {
                     )
                     .into_any_element()
             }
-            Overlay::Find(f) => v_flex()
-                .p_3()
-                .gap_2()
-                .on_action(cx.listener(|this, _: &gpui_component::input::Escape, _, cx| {
-                    this.overlay = Overlay::None;
-                    cx.notify();
-                }))
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .text_xs()
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .text_color(t.primary)
-                        .child(Icon::new(BpIcon::Refresh).size_4())
-                        .child("FIND IN FILES (⌘⇧F)"),
-                )
-                .child(Input::new(&f.input).small())
-                .child(div().text_xs().text_color(muted).child(if f.searching {
-                    t!("overlay.find.searching").to_string()
-                } else if f.results.len() >= FIND_LIMIT {
-                    t!("overlay.find.limit", n = FIND_LIMIT)
-                } else {
-                    t!("overlay.find.count", n = f.results.len())
-                }))
-                .child({
-                    // uniform_list cần chiều cao xác định: tối đa 420px, ít kết quả thì thấp hơn.
-                    let count = f.results.len();
-                    let workdir = self.repo.workdir().to_path_buf();
-                    gpui::uniform_list(
-                        "find-results",
-                        count,
-                        cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
-                            let Overlay::Find(f) = &this.overlay else { return Vec::new() };
-                            let muted = cx.theme().muted_foreground;
-                            range
-                                .filter_map(|n| f.results.get(n).map(|m| (n, m)))
-                                .map(|(n, m)| {
-                                    let path = workdir.join(&m.path);
-                                    let line = m.line_no;
-                                    list_row(("find", n), false, cx)
-                                        .child(
-                                            div()
-                                                .w(px(260.))
-                                                .flex_none()
-                                                .truncate()
-                                                .text_xs()
-                                                .text_color(muted)
-                                                .child(format!("{}:{}", m.path, m.line_no)),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .truncate()
-                                                .font_family(MONO)
-                                                .text_xs()
-                                                .child(m.text.trim().to_string()),
-                                        )
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                                                this.overlay = Overlay::None;
-                                                this.open_in_editor(path.clone(), Some(line), window, cx)
-                                            }),
-                                        )
-                                })
-                                .collect::<Vec<_>>()
-                        }),
-                    )
-                    .h((crate::ui::ROW_H * count as f32).min(px(420.)))
-                })
-                .into_any_element(),
         };
         Some(
             div()

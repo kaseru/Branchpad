@@ -950,6 +950,19 @@ impl Element for TextElement {
         let document_colors = state
             .lsp
             .document_colors_for_range(&text, &last_layout.visible_range);
+
+        // [Branchpad] layout_lines dựng các dòng gãy từ khoảng đã tính sẵn trong text_wrapper (mỗi dòng con
+        // shape với wrap_width = None), nên text_wrapper PHẢI biết wrap_width ngay trong frame này. Luồng
+        // set_input_bounds chỉ đồng bộ khi bề rộng ĐỔI và chỉ sau khi đã có last_layout, nên ở lần vẽ đầu
+        // (bề rộng 0 → viewport, last_layout còn None) dòng dài không được xuống dòng mà bị cắt ở mép phải.
+        // Đồng bộ thẳng tại đây, trước layout_lines, để dòng dài luôn tự xuống dòng ngay lần vẽ đầu.
+        // set_wrap_width tự no-op khi wrap_width không đổi nên không tốn thêm chi phí ở các frame sau.
+        let sync_wrap = if multi_line && state.soft_wrap { wrap_width } else { None };
+        self.state.update(cx, |state, cx| {
+            state.text_wrapper.set_wrap_width(sync_wrap, cx);
+        });
+        let state = self.state.read(cx);
+
         let lines = Self::layout_lines(
             &state,
             &display_text,

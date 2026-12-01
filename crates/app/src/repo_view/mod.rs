@@ -281,9 +281,11 @@ impl RepoView {
             }
         }));
         subs.push(cx.subscribe_in(&find_input, window, |this, input, ev: &InputEvent, _, cx| {
-            if matches!(ev, InputEvent::PressEnter { .. }) {
-                let q = input.read(cx).value().to_string();
-                this.run_find(q, cx);
+            let q = input.read(cx).value().to_string();
+            match ev {
+                InputEvent::PressEnter { .. } => this.run_find(q, cx),
+                InputEvent::Change { .. } => this.find_typed(q, cx),
+                _ => {}
             }
         }));
         subs.push(cx.subscribe_in(&commit_input, window, |this, _, ev: &InputEvent, window, cx| {

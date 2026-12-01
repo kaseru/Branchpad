@@ -224,6 +224,8 @@ struct AgentSession {
     /// Model / mức suy luận chọn ở ô nhập; `None` = mặc định (model trong Cài đặt, effort của CLI).
     model: Option<String>,
     effort: Option<String>,
+    /// Model của lượt đang / vừa chạy: model đã chọn, CLI báo model thật thì ghi đè (hiện ở mốc hết lượt).
+    run_model: Option<String>,
     /// Mã file lịch sử (lưu sau mỗi lượt để mở lại / hỏi tiếp khi mở lại app).
     record_id: String,
     created: i64,
@@ -254,6 +256,7 @@ impl AgentSession {
             always_allow: BTreeSet::new(),
             model: None,
             effort: None,
+            run_model: None,
             record_id: new_record_id(id),
             created: branchpad_core::now_unix(),
             queued: Vec::new(),
@@ -939,6 +942,7 @@ impl RepoView {
         s.run_dir = workdir.clone();
         s.push(AgentItem::User(prompt.clone()));
         let model = s.model.clone().or(config_model);
+        s.run_model = model.clone();
         // Mức suy luận chỉ gửi khi CLI có tuỳ chọn này.
         let effort = s.effort.clone().filter(|e| kind.efforts().contains(&e.as_str()));
         // Claude hỏi quyền ngay trong chat khi cần (Codex / agy không có giao thức hỏi quyền).
@@ -1009,6 +1013,7 @@ impl RepoView {
                 s.cli_session = Some(session_id);
                 save = true;
             }
+            AgentEvent::Model(m) => s.run_model = Some(m),
             AgentEvent::Text(t) => s.push(AgentItem::Text(t.into())),
             AgentEvent::Thinking(t) => s.push(AgentItem::Thinking(t)),
             AgentEvent::ToolStart { id, kind, name, detail } => {
@@ -1101,6 +1106,9 @@ impl RepoView {
                 }];
                 if let Some(c) = cost_usd {
                     parts.push(format!("${c:.2}"));
+                }
+                if let Some(m) = s.run_model.as_deref().filter(|m| !m.trim().is_empty()) {
+                    parts.push(pretty_model(m));
                 }
                 if let Some(n) = tokens {
                     parts.push(t!("agent.status.tokens", n = format_tokens(n)));
@@ -1198,7 +1206,7 @@ impl RepoView {
             list(s.list.clone(), cx.processor(move |this, ix: usize, window, cx| this.render_agent_row(sid, ix, window, cx)))
                 .flex_1()
                 .min_h_0()
-                .px_3()
+                .px_6()
                 .pt_3()
                 .into_any_element()
         };
@@ -2446,11 +2454,12 @@ impl RepoView {
                             .items_center()
                             .rounded_full()
                             .border_1()
-                            .border_color(color.opacity(0.35))
-                            .bg(color.opacity(0.1))
+                            .border_color(color.opacity(0.5))
+                            .bg(color.opacity(0.14))
                             .text_xs()
-                            .text_color(color)
-                            .child(Icon::new(if *ok { IconName::CircleCheck } else { IconName::CircleX }).size_3().flex_none())
+                            // Chữ dùng màu chữ chính cho dễ đọc; icon và viền giữ màu trạng thái.
+                            .text_color(p.fg)
+                            .child(Icon::new(if *ok { IconName::CircleCheck } else { IconName::CircleX }).size_3().flex_none().text_color(color))
                             .child(div().min_w_0().truncate().child(text.clone())),
                     )
                     .child(line())
@@ -2502,6 +2511,50 @@ fn notice(icon: IconName, color: Hsla, id: impl Into<SharedString>, text: &str, 
         .child(Icon::new(icon).size_3p5().text_color(color).flex_none().mt(px(1.)))
         .child(div().flex_1().min_w_0().cursor_text().text_color(p.fg).child(selectable_md(id, text.to_string(), window, cx)))
         .into_any_element()
+}
+
+/// Tên model dễ đọc từ mã CLI báo: `claude-opus-5-5` → "Claude Opus 5.5",
+/// `claude-3-5-sonnet-20241022` → "Claude Sonnet 3.5", `claude-opus-4-8[1m]` → "Claude Opus 4.8 (1M)",
+/// `opus` → "Opus", `gpt-5.1-codex` → "GPT-5.1-Codex". Tên đã có chữ hoa / dấu cách (agy) giữ nguyên.
+fn pretty_model(id: &str) -> String {
+    let id = id.trim();
+    if id.chars().any(|c| c.is_uppercase() || c == ' ') {
+        return id.to_string();
+    }
+    let (base, ctx) = match id.split_once('[') {
+        Some((b, rest)) => (b, Some(rest.trim_end_matches(']').to_uppercase())),
+        None => (id, None),
+    };
+    let cap = |w: &str| {
+        let mut c = w.chars();
+        c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+    };
+    let is_num = |p: &str| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit());
+    let name = if let Some(rest) = base.strip_prefix("claude-") {
+        // Bỏ đuôi ngày (8 chữ số); chữ thành tên dòng model, số ghép lại thành phiên bản.
+        let parts: Vec<&str> = rest.split('-').filter(|p| !(p.len() == 8 && is_num(p))).collect();
+        let words: Vec<String> = parts.iter().filter(|p| !is_num(p)).map(|p| cap(p)).collect();
+        let version = parts.iter().filter(|p| is_num(p)).copied().collect::<Vec<_>>().join(".");
+        let mut n = String::from("Claude");
+        for w in &words {
+            n.push(' ');
+            n.push_str(w);
+        }
+        if !version.is_empty() {
+            n.push(' ');
+            n.push_str(&version);
+        }
+        n
+    } else if let Some(rest) = base.strip_prefix("gpt-") {
+        let tail: Vec<String> = rest.split('-').map(|p| cap(p)).collect();
+        format!("GPT-{}", tail.join("-"))
+    } else {
+        base.split('-').map(|p| cap(p)).collect::<Vec<_>>().join(" ")
+    };
+    match ctx {
+        Some(c) if !c.is_empty() => format!("{name} ({c})"),
+        _ => name,
+    }
 }
 
 /// 1234 → "1.2k".
@@ -2939,6 +2992,17 @@ fn branchpad_short(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_names() {
+        assert_eq!(pretty_model("claude-opus-5-5"), "Claude Opus 5.5");
+        assert_eq!(pretty_model("claude-sonnet-4-5-20250929"), "Claude Sonnet 4.5");
+        assert_eq!(pretty_model("claude-3-5-sonnet-20241022"), "Claude Sonnet 3.5");
+        assert_eq!(pretty_model("claude-opus-4-8[1m]"), "Claude Opus 4.8 (1M)");
+        assert_eq!(pretty_model("opus"), "Opus");
+        assert_eq!(pretty_model("gpt-5.1-codex"), "GPT-5.1-Codex");
+        assert_eq!(pretty_model("Gemini 3.8 Flash (High)"), "Gemini 3.8 Flash (High)");
+    }
 
     #[test]
     fn slug_from_prompt() {

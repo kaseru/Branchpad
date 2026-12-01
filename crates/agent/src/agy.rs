@@ -148,6 +148,9 @@ impl LineParser for AgyParser {
                 if let Some(id) = v.get("conversation_id").and_then(Value::as_str) {
                     out.push(AgentEvent::Started { session_id: id.to_string() });
                 }
+                if let Some(m) = v.get("model").and_then(Value::as_str).filter(|m| !m.trim().is_empty()) {
+                    out.push(AgentEvent::Model(m.trim().to_string()));
+                }
             }
             Some("step_update") => {
                 if let Some(step) = v.get("step_update") {

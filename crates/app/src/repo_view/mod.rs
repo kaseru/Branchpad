@@ -207,11 +207,13 @@ pub struct RepoView {
     change_sel: BTreeSet<String>,
     change_sel_staged: bool,
     change_cursor: Option<String>,
-    diff_scroll: UniformListScrollHandle,
+    diff_list: ListState,
     /// Các dòng của diff đang hiện, dùng lại khi hình dạng diff không đổi.
     /// Tăng mỗi khi diff của `detail` bị gán lại; `diff_rows_cache` dựng theo thế hệ này.
     diff_gen: u64,
     diff_rows_cache: std::cell::RefCell<Option<(u64, Rc<Vec<detail::DiffRow>>)>>,
+    /// Bề rộng đo được của panel lịch sử (để ẩn cột Author/Date khi hẹp).
+    history_w: Rc<std::cell::Cell<f32>>,
 
     detail: Detail,
 
@@ -382,9 +384,10 @@ impl RepoView {
             change_sel: BTreeSet::new(),
             change_sel_staged: false,
             change_cursor: None,
-            diff_scroll: UniformListScrollHandle::new(),
+            diff_list: ListState::new(0, ListAlignment::Top, px(400.)),
             diff_gen: 0,
             diff_rows_cache: std::cell::RefCell::new(None),
+            history_w: Rc::new(std::cell::Cell::new(f32::MAX)),
             detail: Detail::Empty,
             editor,
             show_editor: true,

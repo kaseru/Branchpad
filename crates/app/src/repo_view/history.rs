@@ -25,6 +25,8 @@ use crate::ui::{lane_color, list_row, menu_item_with_shortcut, LANE_W, MONO};
 
 /// Số làn tối đa vẽ ra (làn xa hơn bị cắt để danh sách không quá hẹp).
 const MAX_LANES: usize = 16;
+/// Dưới bề rộng này (px) ẩn cột Author và Date.
+const NARROW_W: f32 = 560.;
 
 fn graph_cell(row: &GraphRow, lanes: usize, bg: Hsla) -> impl IntoElement {
     let row = row.clone();
@@ -205,6 +207,8 @@ impl RepoView {
             .unwrap_or(1)
             .min(MAX_LANES);
         let now = now_unix();
+        // Panel hẹp: bỏ cột Author/Date, ưu tiên mô tả + mã commit.
+        let wide = self.history_w.get() >= NARROW_W;
 
         let header = h_flex()
             .p_1()
@@ -248,12 +252,9 @@ impl RepoView {
                     .pl(graph_offset)
                     .child("Description"),
             )
-            .child(
-                div()
-                    .w(px(140.))
-                    .flex_none()
-                    .child("Author"),
-            )
+            .when(wide, |d| {
+                d.child(div().w(px(140.)).flex_none().child("Author"))
+            })
             .child(
                 div()
                     .w(px(68.))
@@ -261,14 +262,9 @@ impl RepoView {
                     .text_center()
                     .child("Commit"),
             )
-            .child(
-                div()
-                    .w(px(110.))
-                    .flex_none()
-                    .text_right()
-                    .pr_2()
-                    .child("Date"),
-            );
+            .when(wide, |d| {
+                d.child(div().w(px(110.)).flex_none().text_right().pr_2().child("Date"))
+            });
 
         let body = if count == 0 {
             div()
@@ -295,7 +291,7 @@ impl RepoView {
                         this.load_more_history(cx);
                     }
                     range
-                        .map(|i| this.render_commit_row(i, show_graph, lanes, now, cx))
+                        .map(|i| this.render_commit_row(i, show_graph, lanes, now, wide, cx))
                         .collect::<Vec<_>>()
                 }),
             )
@@ -304,7 +300,25 @@ impl RepoView {
             .into_any_element()
         };
 
-        v_flex().size_full().child(header).child(table_columns).child(body)
+        let probe = self.history_w.clone();
+        let entity = cx.entity();
+        let measure = canvas(
+            move |bounds, _, cx| {
+                let w = f32::from(bounds.size.width);
+                if (probe.get() >= NARROW_W) != (w >= NARROW_W) || probe.get() == f32::MAX {
+                    probe.set(w);
+                    let entity = entity.clone();
+                    cx.defer(move |cx| entity.update(cx, |_, cx| cx.notify()));
+                } else {
+                    probe.set(w);
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+
+        v_flex().size_full().relative().child(measure).child(header).child(table_columns).child(body)
     }
 
     fn render_commit_row(
@@ -313,6 +327,7 @@ impl RepoView {
         show_graph: bool,
         lanes: usize,
         now: i64,
+        wide: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
         let Some(c) = self.commits.get(i) else {
@@ -370,7 +385,7 @@ impl RepoView {
                     .text_color(fg_color)
                     .child(SharedString::from(c.summary.clone())),
             )
-            .child(
+            .when(wide, |d| d.child(
                 h_flex()
                     .w(px(140.))
                     .flex_none()
@@ -392,7 +407,8 @@ impl RepoView {
                             .child(c.author.chars().next().map(|ch| ch.to_uppercase().to_string()).unwrap_or_default()),
                     )
                     .child(div().min_w_0().truncate().child(SharedString::from(c.author.clone()))),
-            )
+            
+            ))
             .child(
                 div()
                     .w(px(68.))
@@ -409,15 +425,17 @@ impl RepoView {
                     .text_color(muted_color)
                     .child(c.short_id().to_string()),
             )
-            .child(
-                div()
-                    .w(px(110.))
-                    .flex_none()
-                    .text_right()
-                    .pr_2()
-                    .text_color(muted_color)
-                    .child(crate::i18n::relative_time(c.time, now)),
-            )
+            .when(wide, |d| {
+                d.child(
+                    div()
+                        .w(px(110.))
+                        .flex_none()
+                        .text_right()
+                        .pr_2()
+                        .text_color(muted_color)
+                        .child(crate::i18n::relative_time(c.time, now)),
+                )
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| {

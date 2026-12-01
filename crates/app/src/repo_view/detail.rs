@@ -129,21 +129,19 @@ impl RepoView {
                 _ => {
                     let r = Rc::new(diff_rows(files));
                     *cache = Some((self.diff_gen, r.clone()));
+                    self.diff_list.reset(r.len());
                     r
                 }
             }
         };
-        let count = rows.len();
-        gpui::uniform_list(
-            "diff",
-            count,
-            cx.processor(move |this, range: Range<usize>, _window, cx| {
-                range
-                    .map(|i| this.render_diff_row(rows[i], i, cx))
-                    .collect::<Vec<_>>()
+        // `list` (không phải uniform_list) để dòng dài tự xuống dòng với chiều cao riêng.
+        gpui::list(
+            self.diff_list.clone(),
+            cx.processor(move |this, i: usize, _window, cx| match rows.get(i) {
+                Some(row) => this.render_diff_row(*row, i, cx),
+                None => div().into_any_element(),
             }),
         )
-        .track_scroll(self.diff_scroll.clone())
         .size_full()
         .font_family(MONO)
         .into_any_element()
@@ -213,7 +211,7 @@ impl RepoView {
                 };
                 let num = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or_default();
                 let line_text = l.text.clone();
-                base.context_menu(move |menu, _, _| {
+                base.h_auto().min_h(ROW_H).map(|mut d| { d.style().align_items = None; d }).context_menu(move |menu, _, _| {
                     let text = line_text.clone();
                     menu.item(PopupMenuItem::new(t!("actions.edit.copy")).on_click(move |_, _, cx| {
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
@@ -224,7 +222,6 @@ impl RepoView {
                         div()
                             .w(px(88.))
                             .flex_none()
-                            .h_full()
                             .flex()
                             .when_some(gutter, |d, c| d.bg(c))
                             .text_color(t.muted_foreground)
@@ -243,8 +240,8 @@ impl RepoView {
                     .child(
                         div()
                             .flex_1()
-                            .whitespace_nowrap()
-                            .overflow_hidden()
+                            .min_w_0()
+                            .whitespace_normal()
                             .when(l.kind == LineKind::NoNewline, |d| d.italic().text_color(t.muted_foreground))
                             .child(l.text.replace('\t', "    ")),
                     )

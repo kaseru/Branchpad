@@ -57,6 +57,9 @@ pub enum RepoViewEvent {
     OpenRepository(PathBuf),
     /// Người dùng kéo đổi bề rộng panel AI (px): Workspace lưu vào cài đặt.
     AgentWidthChanged(f32),
+    /// AI vừa trả lời xong một lượt (`ok` = xong không lỗi): Workspace chấm dấu báo
+    /// lên tab repo nếu đó không phải tab đang mở.
+    AgentFinished { ok: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

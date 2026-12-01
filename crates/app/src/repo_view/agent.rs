@@ -1002,6 +1002,8 @@ impl RepoView {
         let mut finished = None;
         let mut next = None;
         let mut save = false;
+        // Lượt vừa xong (người dùng không bấm Dừng): báo Workspace để chấm dấu lên tab repo.
+        let mut turn_done = None;
         match ev {
             AgentEvent::Started { session_id } => {
                 s.cli_session = Some(session_id);
@@ -1108,6 +1110,7 @@ impl RepoView {
                 }
                 s.push(AgentItem::TurnEnd { ok: ok && !stopped, text: parts.join("  ·  ") });
                 finished = Some((ok, summary, s.changed.len()));
+                turn_done = (!stopped).then_some(ok);
                 // Bấm Dừng thì giữ hàng chờ lại để người dùng tự quyết; không thì gửi tin kế tiếp.
                 if !stopped && !s.queued.is_empty() {
                     next = Some(s.queued.remove(0));
@@ -1116,6 +1119,9 @@ impl RepoView {
             }
         }
         let (finished_turn, sent_next) = (finished.is_some(), next.is_some());
+        if let Some(ok) = turn_done {
+            cx.emit(RepoViewEvent::AgentFinished { ok });
+        }
         if save {
             self.save_agent_session(sid, cx);
         }

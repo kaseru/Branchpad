@@ -32,6 +32,8 @@ pub struct FindState {
     /// Từ khóa của lần tìm đã cho ra `results` (để tô sáng).
     query: String,
     searching: bool,
+    /// Lần tìm gần nhất lỗi (git grep thất bại): hiện thông báo kèm nút thử lại.
+    failed: Option<String>,
     /// Đã chạy ít nhất một lần (để phân biệt "chưa tìm" với "0 kết quả").
     searched: bool,
     collapsed: HashSet<String>,
@@ -48,6 +50,7 @@ impl FindState {
             results: Vec::new(),
             query: String::new(),
             searching: false,
+            failed: None,
             searched: false,
             collapsed: HashSet::new(),
             selected: None,
@@ -175,6 +178,7 @@ impl RepoView {
             self.find.query.clear();
             self.find.searched = false;
             self.find.searching = false;
+            self.find.failed = None;
             cx.notify();
             return;
         }
@@ -184,49 +188,94 @@ impl RepoView {
         self.spawn_git(
             None,
             cx,
-            move |r| r.grep(&q, FIND_LIMIT),
-            move |this, results, _| {
+            // Gói lỗi vào kết quả: nếu để lỗi thoát ra ngoài thì `searching` kẹt mãi ở trạng thái đang tìm.
+            move |r| Ok(r.grep(&q, FIND_LIMIT).map_err(|e| e.to_string())),
+            move |this, outcome, _| {
                 if this.find.generation != generation {
                     return;
                 }
-                this.find.results = results;
-                this.find.collapsed.clear();
-                this.find.query = query;
                 this.find.searching = false;
+                this.find.query = query;
                 this.find.searched = true;
+                this.find.collapsed.clear();
+                match outcome {
+                    Ok(results) => {
+                        this.find.results = results;
+                        this.find.failed = None;
+                    }
+                    Err(e) => {
+                        this.find.results.clear();
+                        this.find.failed = Some(e);
+                    }
+                }
             },
         );
     }
 
-    fn render_find_empty(&self, cx: &Context<Self>) -> AnyElement {
-        let t = cx.theme();
-        let (icon, title, hint) = if self.find.searching {
-            (IconName::Loader, t!("overlay.find.searching").to_string(), String::new())
+    fn render_find_empty(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (primary, muted, danger) = {
+            let t = cx.theme();
+            (t.primary, t.muted_foreground, t.danger)
+        };
+        let query = self.find.input.read(cx).value().to_string();
+        let (icon, color, title, hint) = if self.find.searching {
+            (IconName::Loader, primary, t!("overlay.find.searching").to_string(), String::new())
+        } else if let Some(err) = &self.find.failed {
+            (IconName::TriangleAlert, danger, t!("overlay.find.failed").to_string(), err.clone())
         } else if self.find.searched {
-            (IconName::Search, t!("overlay.find.none", q = self.find.query.clone()).to_string(), t!("overlay.find.none_hint").to_string())
+            (
+                IconName::Search,
+                muted,
+                t!("overlay.find.none", q = self.find.query.clone()).to_string(),
+                t!("overlay.find.none_hint").to_string(),
+            )
         } else {
-            (IconName::Search, t!("overlay.find.idle").to_string(), t!("overlay.find.idle_hint").to_string())
+            (IconName::Search, primary, t!("overlay.find.idle").to_string(), t!("overlay.find.idle_hint").to_string())
+        };
+        // Có nút hành động khi tìm lỗi (thử lại) hoặc không ra kết quả (xóa từ khóa để tìm lại).
+        let action = if self.find.failed.is_some() {
+            Some(("find-retry", t!("overlay.find.retry").to_string(), true))
+        } else if self.find.searched {
+            Some(("find-clear", t!("overlay.find.clear").to_string(), false))
+        } else {
+            None
         };
         v_flex()
             .size_full()
             .items_center()
             .justify_center()
-            .gap_2()
+            .gap_3()
             .px_4()
             .text_center()
             .child(
                 div()
-                    .size(px(44.))
+                    .size(px(48.))
                     .rounded_full()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .bg(t.primary.opacity(0.12))
-                    .text_color(t.primary)
-                    .child(Icon::new(icon).size_5()),
+                    .bg(color.opacity(0.12))
+                    .text_color(color)
+                    .child(Icon::new(icon).size_6()),
             )
-            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title))
-            .child(div().text_xs().text_color(t.muted_foreground).child(hint))
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(title))
+                    .child(div().text_xs().text_color(muted).child(hint)),
+            )
+            .children(action.map(|(id, label, retry)| {
+                Button::new(id).label(label).small().outline().on_click(cx.listener(move |this, _, window, cx| {
+                    if retry {
+                        let q = query.clone();
+                        this.run_find(q, cx);
+                    } else {
+                        this.find.input.update(cx, |s, cx| s.set_value("", window, cx));
+                        this.run_find(String::new(), cx);
+                        this.find.input.update(cx, |s, cx| s.focus(window, cx));
+                    }
+                }))
+            }))
             .into_any_element()
     }
 
@@ -261,12 +310,12 @@ impl RepoView {
                     .h(px(20.))
                     .items_center()
                     .gap_1()
+                    .child(Icon::new(IconName::Search).size_4().text_color(primary))
                     .child(
                         div()
                             .flex_1()
-                            .text_xs()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(muted)
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
                             .child(t!("overlay.find.title")),
                     )
                     .when(has_results, |d| {
@@ -291,8 +340,7 @@ impl RepoView {
             .child(
                 Input::new(&f.input)
                     .small()
-                    .cleanable(true)
-                    .prefix(Icon::new(IconName::Search).size_4().text_color(muted)),
+                    .cleanable(true),
             )
             .child(div().h(px(14.)).text_xs().text_color(muted).child(summary));
 
@@ -306,9 +354,9 @@ impl RepoView {
                 count,
                 cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
                     let rows = this.find.rows();
-                    let (muted, primary, border, warning) = {
+                    let (muted, primary, border, warning, secondary) = {
                         let t = cx.theme();
-                        (t.muted_foreground, t.primary, t.border, t.warning)
+                        (t.muted_foreground, t.primary, t.border, t.warning, t.secondary)
                     };
                     range
                         .filter_map(|n| rows.get(n).map(|r| (n, r)))
@@ -321,6 +369,7 @@ impl RepoView {
                                 let path = m.path.clone();
                                 list_row(("find-file", n), false, cx)
                                     .gap_1p5()
+                                    .bg(secondary)
                                     .child(
                                         Icon::new(if collapsed { IconName::ChevronRight } else { IconName::ChevronDown })
                                             .size_3()
@@ -407,7 +456,6 @@ impl RepoView {
             .size_full()
             .into_any_element()
         };
-        let _ = primary;
         v_flex()
             .size_full()
             .child(header)

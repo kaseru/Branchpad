@@ -868,9 +868,12 @@ impl Workspace {
                             .when_some(unread, |d, ok| {
                                 d.child(
                                     div()
-                                        .size(px(7.))
+                                        .size(px(9.))
                                         .rounded_full()
-                                        .bg(if ok { t.success } else { t.danger }),
+                                        // Màu cố định, sáng hẳn: màu theme (success/danger) quá trầm trên nền tab tối.
+                                        .bg(if ok { gpui::rgb(0x2BFF6E) } else { gpui::rgb(0xFF3B47) })
+                                        .border_1()
+                                        .border_color(gpui::white().opacity(0.85)),
                                 )
                             })
                             .child(

@@ -38,8 +38,6 @@ pub struct AgentConfig {
     pub claude_model: Option<String>,
     pub codex_model: Option<String>,
     pub agy_model: Option<String>,
-    /// Phiên mới chạy trong worktree mới (mặc định tắt: AI sửa thẳng thư mục đang làm).
-    pub use_worktree: bool,
     /// Cho Claude chạy lệnh shell không hỏi.
     pub allow_shell: bool,
     /// Token `CLAUDE_CODE_OAUTH_TOKEN` lưu trong Keychain (nạp ở luồng nền khi mở app).
@@ -56,7 +54,6 @@ impl Default for AgentConfig {
             claude_model: None,
             codex_model: None,
             agy_model: None,
-            use_worktree: false,
             allow_shell: false,
             claude_token: None,
         }
@@ -116,13 +113,6 @@ impl Render for AgentBody {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.repo.update(cx, |rv, cx| rv.render_agent_body(window, cx)).unwrap_or_else(|_| div().into_any_element())
     }
-}
-
-/// Việc chờ tạo worktree xong mới chạy.
-struct AgentRequest {
-    kind: CliKind,
-    binary: PathBuf,
-    prompt: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -213,8 +203,6 @@ struct AgentSession {
     row_sigs: Vec<u64>,
     /// Cuộn xuống cuối ở lần vẽ tới (có mục mới / mở lại phiên).
     follow: bool,
-    /// Đang tạo worktree, CLI chưa chạy.
-    preparing: bool,
     /// Người dùng đã bấm Dừng (lượt kết thúc là "đã dừng", không phải lỗi).
     stopping: bool,
     /// Công cụ người dùng đã chọn "luôn cho phép" trong phiên này.
@@ -250,7 +238,6 @@ impl AgentSession {
             rows: Vec::new(),
             row_sigs: Vec::new(),
             follow: false,
-            preparing: false,
             stopping: false,
             expanded: BTreeSet::new(),
             always_allow: BTreeSet::new(),
@@ -264,7 +251,7 @@ impl AgentSession {
     }
 
     fn is_running(&self) -> bool {
-        self.run.is_some() || self.preparing
+        self.run.is_some()
     }
 
     /// Phiên chưa gửi gì: còn đổi được CLI.
@@ -850,11 +837,6 @@ impl RepoView {
             cx.notify();
             return;
         };
-        // Bật "Chạy trong worktree mới" trong Cài đặt: phiên mới làm ở worktree riêng.
-        if resume.is_none() && self.agent.config.use_worktree {
-            self.start_agent_in_worktree(sid, AgentRequest { kind, binary, prompt }, cx);
-            return;
-        }
         self.start_agent(sid, kind, binary, workdir, prompt, resume, cx);
     }
 
@@ -865,46 +847,6 @@ impl RepoView {
             q.remove(i);
         }
         cx.notify();
-    }
-
-    /// Tạo nhánh `ai/...` + worktree cạnh repo (`<repo>-worktrees/`) ở luồng nền, rồi chạy AI trong
-    /// worktree đó ngay trong phiên này; thư mục đang làm không bị đụng tới, tab repo không đổi.
-    fn start_agent_in_worktree(&mut self, sid: u64, req: AgentRequest, cx: &mut Context<Self>) {
-        let branch = format!("ai/{}-{}", branch_slug(&req.prompt), utc_stamp(unix_now()));
-        let workdir = self.repo.workdir().to_path_buf();
-        let Some(s) = self.agent.session_mut(sid) else { return };
-        let Some(target) = worktree_target(&workdir, &branch) else {
-            s.push(AgentItem::Error(t!("agent.error.worktree_path").to_string()));
-            cx.notify();
-            return;
-        };
-        // Khoá phiên trong lúc tạo worktree (tránh bấm Chạy hai lần).
-        s.preparing = true;
-        cx.notify();
-        let repo = self.repo.clone();
-        let target_str = target.to_string_lossy().into_owned();
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move { repo.add_worktree(&target_str, "HEAD", Some(&branch)) })
-                .await;
-            this.update(cx, |this, cx| {
-                let Some(s) = this.agent.session_mut(sid) else { return };
-                s.preparing = false;
-                match result {
-                    Ok(()) => {
-                        this.start_agent(sid, req.kind, req.binary, target, req.prompt, None, cx);
-                        // Nhánh ai/... mới hiện ở cột Git.
-                        this.refresh(true, None, cx);
-                    }
-                    Err(e) => {
-                        s.push(AgentItem::Error(t!("agent.error.worktree", e = e)));
-                        cx.notify();
-                    }
-                }
-            })
-            .ok();
-        })
-        .detach();
     }
 
     /// Chạy CLI trong `workdir` cho phiên đang chọn; sự kiện đi qua kênh async về luồng giao diện.
@@ -1267,8 +1209,6 @@ impl RepoView {
                     t!("agent.stopping")
                 } else if waiting {
                     t!("agent.permission.waiting")
-                } else if s.preparing {
-                    t!("agent.status.preparing")
                 } else {
                     t!("agent.status.running")
                 };
@@ -2761,7 +2701,7 @@ fn row_sig(s: &AgentSession, row: ChatRow, salt: u64) -> u64 {
         ChatRow::Status => {
             2u8.hash(&mut h);
             let waiting = s.items.iter().any(|i| matches!(i, AgentItem::Permission { state: PermState::Pending, .. }));
-            (s.stopping, waiting, s.preparing).hash(&mut h);
+            (s.stopping, waiting).hash(&mut h);
         }
     }
     h.finish()
@@ -2903,71 +2843,6 @@ fn parse_iso_utc(s: &str) -> Option<i64> {
     Some(days * 86_400 + h * 3600 + mi * 60 + sec - offset)
 }
 
-fn unix_now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
-/// Bỏ dấu tiếng Việt (để tên nhánh đọc được).
-fn fold_vietnamese(c: char) -> char {
-    const GROUPS: &[(&str, char)] = &[
-        ("àáạảãâầấậẩẫăằắặẳẵ", 'a'),
-        ("èéẹẻẽêềếệểễ", 'e'),
-        ("ìíịỉĩ", 'i'),
-        ("òóọỏõôồốộổỗơờớợởỡ", 'o'),
-        ("ùúụủũưừứựửữ", 'u'),
-        ("ỳýỵỷỹ", 'y'),
-        ("đ", 'd'),
-    ];
-    GROUPS.iter().find(|(g, _)| g.contains(c)).map_or(c, |(_, base)| *base)
-}
-
-/// Tên nhánh từ yêu cầu: tối đa 4 từ đầu, chữ thường không dấu, nối bằng `-`.
-fn branch_slug(prompt: &str) -> String {
-    let folded: String = prompt.chars().flat_map(char::to_lowercase).map(fold_vietnamese).collect();
-    let words: Vec<&str> = folded
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .take(4)
-        .collect();
-    let mut slug = words.join("-");
-    if slug.len() > 30 {
-        slug.truncate(30);
-        slug = slug.trim_end_matches('-').to_string();
-    }
-    if slug.is_empty() {
-        "task".into()
-    } else {
-        slug
-    }
-}
-
-/// `yyyymmdd-hhmm` theo giờ UTC.
-fn utc_stamp(secs: u64) -> String {
-    let days = (secs / 86_400) as i64;
-    let rem = secs % 86_400;
-    // Ngày dương lịch từ số ngày kể từ 1970-01-01 (thuật toán civil_from_days).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}{m:02}{d:02}-{:02}{:02}", rem / 3600, rem % 3600 / 60)
-}
-
-/// Thư mục worktree: `<cha của repo>/<tên repo>-worktrees/<nhánh, `/` đổi thành `-`>`.
-fn worktree_target(workdir: &Path, branch: &str) -> Option<PathBuf> {
-    let parent = workdir.parent()?;
-    let name = workdir.file_name()?.to_string_lossy();
-    Some(parent.join(format!("{name}-worktrees")).join(branch.replace('/', "-")))
-}
-
 fn tool_icon(kind: ToolKind) -> Icon {
     match kind {
         ToolKind::Read => IconName::Eye.into(),
@@ -3005,14 +2880,6 @@ mod tests {
     }
 
     #[test]
-    fn slug_from_prompt() {
-        assert_eq!(branch_slug("Sửa lỗi danh sách rỗng khi mở app"), "sua-loi-danh-sach");
-        assert_eq!(branch_slug("Fix the crash!"), "fix-the-crash");
-        assert_eq!(branch_slug("!!!"), "task");
-        assert!(branch_slug("aaaaaaaaaa bbbbbbbbbb cccccccccc dddd").len() <= 30);
-    }
-
-    #[test]
     fn quotes_round_trip() {
         let msg = join_quotes("From Claude", &["line one\nline two".to_string(), "other".to_string()], "my question");
         let (quotes, rest) = split_quotes(&msg);
@@ -3044,20 +2911,5 @@ mod tests {
         let (only, imgs) = split_images(&join_images("", &[PathBuf::from("/x.png")]));
         assert_eq!((only.as_str(), imgs.len()), ("", 1));
         assert_eq!(split_images("no images").1.len(), 0);
-    }
-
-    #[test]
-    fn stamp() {
-        assert_eq!(utc_stamp(0), "19700101-0000");
-        assert_eq!(utc_stamp(1_700_000_000), "20231114-2213");
-        assert_eq!(utc_stamp(951_782_400), "20000229-0000");
-    }
-
-    #[test]
-    fn worktree_dir_is_next_to_repo() {
-        assert_eq!(
-            worktree_target(Path::new("/src/app"), "ai/fix-20260101-1200"),
-            Some(PathBuf::from("/src/app-worktrees/ai-fix-20260101-1200"))
-        );
     }
 }

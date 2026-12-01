@@ -59,8 +59,6 @@
   "settings.agent.not_found": "Not found in PATH",
   "settings.agent.path_placeholder": "Binary path (optional)",
   "settings.agent.model_placeholder": "Default model (optional)",
-  "settings.agent.worktree": "Run in Isolated Worktree",
-  "settings.agent.worktree_desc": "Run AI sessions on temporary git branches without touching working tree",
   "settings.agent.shell": "Allow Shell Execution",
   "settings.agent.shell_desc": "Allow Claude and Antigravity to run test and build commands directly",
   "settings.agent.token_placeholder": "Paste token from `claude setup-token`",

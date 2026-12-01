@@ -522,7 +522,6 @@ impl Workspace {
             claude_model: s.claude_model.clone(),
             codex_model: s.codex_model.clone(),
             agy_model: s.agy_model.clone(),
-            use_worktree: s.agent_use_worktree,
             allow_shell: s.agent_allow_shell,
             claude_token: self.claude_token.clone(),
         }
@@ -650,11 +649,6 @@ impl Workspace {
 
     pub(crate) fn set_agent_cli(&mut self, kind: Option<CliKind>, cx: &mut Context<Self>) {
         self.settings.agent_cli = kind.map(|k| k.id().to_string()).unwrap_or_default();
-        self.save_agent_settings(cx);
-    }
-
-    pub(crate) fn set_agent_worktree(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.settings.agent_use_worktree = on;
         self.save_agent_settings(cx);
     }
 

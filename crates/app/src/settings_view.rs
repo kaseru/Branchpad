@@ -1010,43 +1010,6 @@ impl Workspace {
                                             .text_sm()
                                             .font_weight(gpui::FontWeight::MEDIUM)
                                             .text_color(fg)
-                                            .child(t!("settings.agent.worktree")),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(muted)
-                                            .whitespace_normal()
-                                            .child(t!("settings.agent.worktree_desc")),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .child(self.render_toggle_pill(
-                                        "agent-worktree",
-                                        self.settings.agent_use_worktree,
-                                        Self::set_agent_worktree,
-                                        cx,
-                                    )),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .justify_between()
-                            .items_center()
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .pr_4()
-                                    .gap_0p5()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(gpui::FontWeight::MEDIUM)
-                                            .text_color(fg)
                                             .child(t!("settings.agent.shell")),
                                     )
                                     .child(

@@ -277,15 +277,19 @@ impl Workspace {
         if self.tabs.iter().any(|t| t.ai_running()) {
             ui.request_repaint_after(std::time::Duration::from_millis(33));
         }
-        ui.row().w_fill().h(BAR_H).pl(inset).items_center().bg(p.tab_bar).drag_window().children(|ui| {
+        // Nhiều tab hơn bề ngang cửa sổ: thu các tab dài nhất lại (tên cắt "…") thay vì tràn ra ngoài mép phải.
+        // Chừa chỗ cho nút + (32) và một khoảng kéo cửa sổ.
+        let natural: Vec<f32> = self.tabs.iter().map(|t| (24.0 + 12.0 + 8.0 + t.name().chars().count() as f32 * 7.2 + 30.0).min(240.0)).collect();
+        let widths = shrink_to_fit(&natural, ui.window_size().0 - inset - 32.0 - 24.0, 72.0);
+        ui.row().w_fill().h(BAR_H).pl(inset).items_center().bg(p.tab_bar).overflow_hidden().drag_window().children(|ui| {
             for (i, tab) in self.tabs.iter().enumerate() {
                 let active = i == self.active;
                 let name = tab.name().to_string();
                 let unread = tab.unread;
                 let running = tab.ai_running().then(|| if tab.ai_waiting() { p.warning } else { p.primary });
-                let w = 24.0 + 12.0 + 8.0 + name.chars().count() as f32 * 7.2 + 30.0;
+                let w = widths[i];
                 let r = ui.key(tab.workdir(), |ui| {
-                    ui.canvas(w.min(240.0), BAR_H).paint(|pt| {
+                    ui.canvas(w, BAR_H).paint(|pt| {
                         let (w, h) = pt.size();
                         if active {
                             pt.rect(Rect::new(0.0, 0.0, w, h), p.tab_active);
@@ -359,6 +363,27 @@ impl Workspace {
             });
         });
     }
+}
+
+/// Bề rộng tab sau khi thu cho vừa `avail`: hạ dần trần chung (tab ngắn hơn trần giữ nguyên), không nhỏ hơn `min`.
+fn shrink_to_fit(natural: &[f32], avail: f32, min: f32) -> Vec<f32> {
+    if natural.iter().sum::<f32>() <= avail {
+        return natural.to_vec();
+    }
+    let mut sorted = natural.to_vec();
+    sorted.sort_by(f32::total_cmp);
+    // Tìm trần `cap`: các tab ngắn hơn giữ nguyên, phần còn lại chia đều.
+    let (mut used, n) = (0.0, sorted.len());
+    let mut cap = 0.0;
+    for (k, w) in sorted.iter().enumerate() {
+        let c = (avail - used) / (n - k) as f32;
+        if *w > c {
+            cap = c;
+            break;
+        }
+        used += w;
+    }
+    natural.iter().map(|w| w.min(cap).max(min).floor()).collect()
 }
 
 impl App for Workspace {
@@ -443,6 +468,15 @@ impl App for Workspace {
 mod tests {
     use super::*;
     use cpui::{Context, Key, Offscreen, Theme};
+
+    #[test]
+    fn tabs_shrink_to_fit() {
+        assert_eq!(shrink_to_fit(&[100.0, 200.0], 400.0, 72.0), vec![100.0, 200.0]);
+        // Tab ngắn giữ nguyên, hai tab dài chia đều phần còn lại.
+        assert_eq!(shrink_to_fit(&[100.0, 240.0, 240.0], 400.0, 72.0), vec![100.0, 150.0, 150.0]);
+        // Quá chật: không nhỏ hơn min.
+        assert_eq!(shrink_to_fit(&[240.0; 10], 300.0, 72.0), vec![72.0; 10]);
+    }
 
     /// Cả app không cửa sổ: mở file, bấm vào trình soạn, gõ chữ, Enter, phải vào file.
     #[test]

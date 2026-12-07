@@ -154,4 +154,11 @@ crate app GPUI, `vendor/gpui`, `vendor/gpui-component`, bản thử `crates/chat
   21 ms); đánh dấu dòng 1 ms.
   Chưa có: gập code, xuống dòng mềm (Alt+Z), xem trước markdown, tab chỉ đọc cho file của commit cũ, con trỏ
   nhấp nháy, nhiều con trỏ.
+- Panel AI làm lại theo bản GPUI (`crates/chat-cpui/src/view.rs`): tab phiên 32 px có logo agent (SVG của bản GPUI
+  vẽ bằng path), thanh phiên (chọn Claude / Codex / Antigravity, hoặc CLI + nơi chạy + viên trạng thái), bong bóng
+  người dùng, avatar agent cạnh câu trả lời, nhóm "Worked through N steps" bấm mở, thẻ file / xin quyền / cảnh báo,
+  mốc hết lượt có đường kẻ, ô soạn dạng thẻ bo 16 có chọn model (logo + menu có dấu chọn) / effort / Run, màn trống
+  có ba câu mở đầu, màu theo theme của app.
+- Trình soạn cuộn bằng vùng cuộn của CPUI (trượt mượt, quán tính như khung chat), canvas cao bằng cả file, chỉ vẽ
+  dòng quanh vùng thấy.
 - Chưa làm: GĐ7, GĐ8.

@@ -10,19 +10,21 @@
 // Chữ trên giao diện dùng chung với bản GPUI (`crates/app/locales`, key `agent.*`).
 #[path = "../../app/src/i18n.rs"]
 pub mod i18n;
+pub mod icons;
 pub mod markdown;
 pub mod session;
 pub mod snapshot;
+pub mod view;
 
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 
-use branchpad_agent::{AgentRun, CliKind, RunOptions, Secret, ToolKind};
+use branchpad_agent::{AgentRun, CliKind, RunOptions, Secret};
 use branchpad_core::agent_history::{self, SessionSummary};
 use branchpad_core::Settings;
-use cpui::{App, Color, IconName, Key, Ui};
+use cpui::{App, IconName, Ui};
 
-use session::{Item, PermState, Session, ToolState};
+use session::{Item, Session};
 
 /// Kết quả việc chạy nền lúc mở app: CLI tìm thấy, token Claude.
 pub struct Detected {
@@ -51,6 +53,13 @@ pub struct ChatApp {
     pub bench: Option<(branchpad_agent::bench::Scenario, Receiver<()>, u64)>,
     /// Cuộn chờ áp ở khung hình tới (kịch bản cuộn).
     pub bench_scroll: f32,
+    /// Màu giao diện do app truyền vào (theo theme của app).
+    pub chrome: Option<view::Chrome>,
+    /// Người dùng bấm nút đóng panel (app đọc rồi ẩn panel).
+    pub close_requested: bool,
+    pub composer_focused: bool,
+    /// Bề rộng panel lần vẽ trước (ẩn bớt chữ khi hẹp).
+    pub panel_w: f32,
 }
 
 impl ChatApp {
@@ -91,6 +100,10 @@ impl ChatApp {
             waker: None,
             detect_started: false,
             autosend: false,
+            chrome: None,
+            close_requested: false,
+            composer_focused: false,
+            panel_w: 400.0,
             bench: None,
             bench_scroll: 0.0,
         }
@@ -302,7 +315,7 @@ impl ChatApp {
             self.send(self.active, prompt, Some(ui.waker()));
         }
 
-        ui.column().fill().children(|ui| {
+        let (_, frame) = ui.column().fill().overflow_hidden().children_with_response(|ui| {
             self.tabs(ui);
             self.session_bar(ui);
             if self.show_history {
@@ -312,66 +325,13 @@ impl ChatApp {
             }
             self.composer(ui);
         });
+        if frame.rect().w > 0.0 {
+            self.panel_w = frame.rect().w;
+        }
     }
 }
 
 impl ChatApp {
-    fn tabs(&mut self, ui: &mut Ui<'_>) {
-        let mut select = None;
-        let mut close = None;
-        let mut add = false;
-        let mut history = false;
-        ui.row().w_fill().px(8).py(6).gap(4).items_center().children(|ui| {
-            ui.scroll().flex_row().w_fill().gap(2).children(|ui| {
-                for (i, s) in self.sessions.iter().enumerate() {
-                    let title = if s.title.is_empty() { t!("agent.session.new") } else { s.title.as_str() };
-                    ui.key(s.id, |ui| {
-                        ui.row().gap(0).items_center().children(|ui| {
-                            let b = ui.button(title).small().ghost();
-                            let b = if s.is_running() { b.icon(IconName::Loader) } else { b };
-                            let b = if i == self.active { b.outline() } else { b };
-                            if b.clicked() {
-                                select = Some(i);
-                            }
-                            if self.sessions.len() > 1 && ui.button("").icon(IconName::Close).small().ghost().tooltip(t!("common.close")).clicked() {
-                                close = Some(i);
-                            }
-                        });
-                    });
-                }
-            });
-            add = ui.button("").icon(IconName::Plus).small().ghost().tooltip(t!("agent.session.new_tooltip")).clicked();
-            history = ui.button("").icon(IconName::History).small().ghost().tooltip(t!("agent.history.tooltip")).clicked();
-        });
-        ui.separator();
-        if let Some(i) = select {
-            self.active = i;
-            self.show_history = false;
-        }
-        if let Some(i) = close {
-            if let Some(run) = &self.sessions[i].run {
-                run.cancel();
-            }
-            self.sessions.remove(i);
-            if self.active >= self.sessions.len() || self.active > i {
-                self.active = self.active.saturating_sub(1);
-            }
-        }
-        if add {
-            self.new_session();
-        }
-        if history {
-            self.show_history = !self.show_history;
-            if self.show_history {
-                self.history = self
-                    .history_dir
-                    .as_deref()
-                    .and_then(|d| agent_history::list_sessions(d).ok())
-                    .unwrap_or_default();
-            }
-        }
-    }
-
     pub fn new_session(&mut self) {
         self.show_history = false;
         // Phiên đang chọn còn trống thì dùng luôn, không mở thêm tab.
@@ -385,31 +345,15 @@ impl ChatApp {
         self.show_history = false;
     }
 
-    fn session_bar(&mut self, ui: &mut Ui<'_>) {
-        let blank = self.sessions[self.active].is_blank();
-        let detected: Vec<CliKind> = CliKind::ALL.into_iter().filter(|k| self.binary(*k).is_some()).collect();
-        let s = &mut self.sessions[self.active];
-        ui.flow().w_fill().px(10).py(6).gap(6).children(|ui| {
-            let clis: Vec<(CliKind, &str)> = CliKind::ALL.iter().map(|k| (*k, k.label())).collect();
-            let mut cli = s.cli;
-            ui.select(&mut cli, &clis).w(140).small().disabled(!blank);
-            if cli != s.cli {
-                s.cli = cli;
-                s.model = None;
-                s.effort = None;
+    /// Model chọn được: có sẵn của CLI + model trong Cài đặt.
+    pub(crate) fn models(&self, kind: CliKind) -> Vec<(String, String)> {
+        let mut list: Vec<(String, String)> = kind.builtin_models().iter().map(|(v, l)| (v.to_string(), l.to_string())).collect();
+        if let Some(m) = self.config_model(kind) {
+            if !list.iter().any(|(v, _)| *v == m) {
+                list.insert(0, (m.clone(), m));
             }
-            let mut models: Vec<(Option<String>, String)> = vec![(None, t!("agent.model.default").into())];
-            models.extend(s.cli.builtin_models().iter().map(|(v, l)| (Some(v.to_string()), l.to_string())));
-            ui.select(&mut s.model, &models).w(130).small();
-            if !s.cli.efforts().is_empty() {
-                let mut efforts: Vec<(Option<String>, String)> = vec![(None, t!("agent.effort.default").into())];
-                efforts.extend(s.cli.efforts().iter().map(|e| (Some(e.to_string()), e.to_string())));
-                ui.select(&mut s.effort, &efforts).w(130).small();
-            }
-            if !detected.contains(&s.cli) && !detected.is_empty() {
-                ui.badge(t!("agent.missing.title", cli = s.cli.label())).danger();
-            }
-        });
+        }
+        list
     }
 
     fn history_list(&mut self, ui: &mut Ui<'_>) {
@@ -447,18 +391,18 @@ impl ChatApp {
     }
 
     fn chat(&mut self, ui: &mut Ui<'_>) {
-        let theme = ui.theme();
+        let c = self.chrome(ui);
+        if self.sessions[self.active].items.is_empty() {
+            if let Some(text) = self.welcome(ui, &c) {
+                self.input = text.to_string();
+            }
+            return;
+        }
         let s = &mut self.sessions[self.active];
         let running = s.is_running();
-        let mut answer: Option<(usize, PermState, bool)> = None;
+        let mut acts: Vec<view::Act> = Vec::new();
         let (area, frame) = ui.column().w_fill().h_fill().children_with_response(|ui| {
-        let (_, area) = ui.scroll().w_fill().h_fill().px(14).py(12).stick_to_end().children_with_response(|ui| {
-            if s.items.is_empty() {
-                ui.empty(t!("agent.empty.title", cli = s.cli.label()))
-                    .icon(IconName::Sparkle)
-                    .description(t!("agent.empty.hint"));
-                return;
-            }
+        let (_, area) = ui.scroll().w_fill().h_fill().px(20).py(12).stick_to_end().children_with_response(|ui| {
             // Ảo hoá tự làm cho dòng cao thấp khác nhau (`ui.list` của CPUI chỉ nhận dòng cao bằng nhau):
             // chỉ dựng các dòng trong vùng nhìn thấy (± một màn), phần còn lại là khoảng trống đúng chiều cao.
             let rows = chat_rows(&s.items);
@@ -503,12 +447,7 @@ impl ChatApp {
             for &(start, end) in &rows[visible.clone()] {
                 let (_, r) = ui.key(("row", start), |ui| {
                     ui.column().w_fill().pb(ROW_GAP).children_with_response(|ui| {
-                        if s.items[start].is_work() {
-                            let live = running && end == s.items.len();
-                            work_group(ui, &s.items[start..end], start, live, &theme);
-                        } else {
-                            item(ui, &s.items[start], start, s.cli.label(), &theme, &mut answer);
-                        }
+                        view::row(ui, s, start, end, running, width - 40.0, &c, &mut acts);
                     })
                 });
                 // `rect` là bố cục của khung hình trước; 0 = dòng chưa dựng lần nào.
@@ -524,9 +463,9 @@ impl ChatApp {
                 s.view.primed = true;
             }
             if running && !s.items.last().is_some_and(Item::is_work) {
-                ui.row().gap(8).items_center().children(|ui| {
-                    ui.spinner().size(14);
-                    ui.text(t!("agent.status.running")).muted().text_sm();
+                ui.row().pl(38).gap(8).items_center().children(|ui| {
+                    ui.icon(IconName::Loader).size(12).text_color(c.primary);
+                    ui.text(t!("agent.status.running")).muted().text_size(12);
                 });
             }
         });
@@ -545,82 +484,9 @@ impl ChatApp {
                 ui.set_scroll_offset(&area, total * frac);
             }
         }
-        if let Some((idx, decision, always)) = answer {
-            if let Some(Item::Permission { id, tool, input, state, .. }) = s.items.get_mut(idx) {
-                let allow = decision == PermState::Allowed;
-                let sent = s.run.as_ref().map(|r| r.respond_permission(id, allow, input));
-                match sent {
-                    Some(Ok(())) => {
-                        *state = decision;
-                        if always {
-                            s.always_allow.insert(tool.clone());
-                        }
-                    }
-                    Some(Err(e)) => {
-                        *state = PermState::Expired;
-                        s.items.push(Item::Error(t!("agent.permission.send_failed", e = e)));
-                    }
-                    None => *state = PermState::Expired,
-                }
-            }
-        }
+        view::apply(s, acts);
     }
 
-    fn composer(&mut self, ui: &mut Ui<'_>) {
-        let i = self.active;
-        let running = self.sessions[i].is_running();
-        let mut send = false;
-        let mut stop = false;
-        let mut unqueue = None;
-        ui.separator();
-        ui.column().w_fill().p(10).gap(8).children(|ui| {
-            for (q, text) in self.sessions[i].queued.iter().enumerate() {
-                ui.key(("queued", q), |ui| {
-                    ui.row().w_fill().gap(6).items_center().px(8).py(4).bg_muted().rounded_md().children(|ui| {
-                        ui.icon(IconName::Clock).size(14);
-                        ui.text(text).text_sm().muted().truncate().w_fill();
-                        if ui.button("").icon(IconName::Close).small().ghost().tooltip(t!("agent.queue.remove")).clicked() {
-                            unqueue = Some(q);
-                        }
-                    });
-                });
-            }
-            let r = ui
-                .textarea(&mut self.input)
-                .multiline(3)
-                .placeholder(t!("agent.input.placeholder"))
-                .autofocus()
-                .response();
-            // CPUI 0.1.4: Enter trong ô nhiều dòng luôn chèn xuống dòng và chưa có `take_key` (có ở bản sau),
-            // nên Enter không kèm Shift thì gửi phần chữ đã cắt khoảng trắng (dòng mới vừa chèn bị bỏ).
-            if ui.key_pressed_on(&r, Key::Enter) && !ui.input().shift {
-                send = true;
-            }
-            ui.row().w_fill().gap(8).items_center().children(|ui| {
-                ui.text(self.repo.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()).muted().text_sm().truncate().w_fill();
-                if running {
-                    stop = ui.button(t!("agent.button.stop")).icon(IconName::Stop).small().outline().clicked();
-                }
-                let label = if running { t!("agent.button.queue") } else { t!("agent.button.run") };
-                send |= ui.button(label).icon(IconName::Send).small().primary().disabled(self.input.trim().is_empty()).clicked();
-            });
-        });
-        if let Some(q) = unqueue {
-            self.sessions[i].queued.remove(q);
-        }
-        if stop {
-            let s = &mut self.sessions[i];
-            if let Some(run) = &s.run {
-                run.cancel();
-                s.stopping = true;
-            }
-        }
-        if send && !self.input.trim().is_empty() {
-            let prompt = std::mem::take(&mut self.input).trim().to_string();
-            self.show_history = false;
-            self.send(i, prompt, Some(ui.waker()));
-        }
-    }
 }
 
 /// Khoảng cách giữa các dòng chat (nằm trong dòng để chiều cao đo được gồm cả nó).
@@ -641,131 +507,5 @@ fn chat_rows(items: &[Item]) -> Vec<(usize, usize)> {
         rows.push((start, i));
     }
     rows
-}
-
-fn tool_icon(kind: ToolKind) -> IconName {
-    match kind {
-        ToolKind::Read => IconName::File,
-        ToolKind::Edit => IconName::Edit,
-        ToolKind::Command => IconName::Terminal,
-        ToolKind::Search => IconName::Search,
-        ToolKind::Web => IconName::Globe,
-        ToolKind::Other => IconName::Wrench,
-    }
-}
-
-/// Các bước làm việc liền nhau gom thành một nhóm thu gọn ("Đã làm N bước").
-fn work_group(ui: &mut Ui<'_>, items: &[Item], start: usize, live: bool, theme: &cpui::Theme) {
-    let steps = items.iter().filter(|i| matches!(i, Item::Tool { .. })).count();
-    let files = items.iter().filter(|i| matches!(i, Item::File(_))).count();
-    let mut title = if live { format!("{} · {}", t!("agent.status.running"), t!("agent.log.steps", n = steps)) } else { t!("agent.log.steps", n = steps) };
-    if files > 0 {
-        title.push_str(&format!(" · {}", t!("agent.status.files", n = files)));
-    }
-    ui.key(("work", start), |ui| {
-        ui.collapsible(&title).default_open(live).children(|ui| {
-            ui.column().w_fill().gap(4).pl(6).children(|ui| {
-                for (k, it) in items.iter().enumerate() {
-                    ui.key(start + k, |ui| match it {
-                        Item::Thinking(t) => {
-                            ui.text(t.chars().take(400).collect::<String>()).italic().muted().text_sm().selectable();
-                        }
-                        Item::Tool { kind, name, detail, state, summary, .. } => {
-                            ui.row().w_fill().gap(6).items_center().children(|ui| {
-                                match state {
-                                    ToolState::Running => {
-                                        ui.spinner().size(14);
-                                    }
-                                    ToolState::Ok => {
-                                        ui.icon(tool_icon(*kind)).size(14).text_color(theme.muted_foreground);
-                                    }
-                                    ToolState::Failed => {
-                                        ui.icon(IconName::Warning).size(14).text_color(theme.danger);
-                                    }
-                                }
-                                ui.text(name).text_sm().font_bold();
-                                ui.text(detail).text_sm().muted().mono().truncate().w_fill();
-                            });
-                            if !summary.is_empty() && *state == ToolState::Failed {
-                                ui.text(summary).text_sm().text_color(theme.danger);
-                            }
-                        }
-                        Item::File(p) => {
-                            ui.row().gap(6).items_center().children(|ui| {
-                                ui.icon(IconName::Edit).size(14).text_color(theme.success);
-                                ui.text(p).text_sm().mono();
-                            });
-                        }
-                        _ => {}
-                    });
-                }
-            });
-        });
-    });
-}
-
-fn notice(ui: &mut Ui<'_>, icon: IconName, color: Color, text: &str) {
-    ui.row().w_fill().gap(8).items_start().p(10).rounded_md().bg(color.alpha(0.10)).children(|ui| {
-        ui.icon(icon).size(16).text_color(color);
-        ui.text(text).text_sm().selectable().w_fill();
-    });
-}
-
-fn item(ui: &mut Ui<'_>, it: &Item, idx: usize, cli: &str, theme: &cpui::Theme, answer: &mut Option<(usize, PermState, bool)>) {
-    match it {
-        Item::User(t) => {
-            ui.row().w_fill().justify_end().children(|ui| {
-                ui.column().max_w(320).px(12).py(8).bg_muted().rounded_lg().children(|ui| {
-                    ui.text(t).selectable();
-                });
-            });
-        }
-        Item::Text(t) => markdown::show(ui, t),
-        Item::Warning(t) => notice(ui, IconName::Warning, theme.warning, t),
-        Item::Error(t) => notice(ui, IconName::Alert, theme.danger, t),
-        Item::TurnEnd { ok, text } => {
-            ui.row().w_fill().gap(6).items_center().children(|ui| {
-                let (icon, color) = if *ok { (IconName::Check, theme.success) } else { (IconName::Info, theme.muted_foreground) };
-                ui.icon(icon).size(14).text_color(color);
-                ui.text(text).text_sm().muted();
-            });
-        }
-        Item::Permission { tool, detail, state, .. } => {
-            ui.card().w_fill().gap(8).children(|ui| {
-                ui.row().gap(8).items_center().children(|ui| {
-                    ui.icon(IconName::Shield).size(16).text_color(theme.warning);
-                    ui.text(t!("agent.permission.title", cli = cli, tool = tool)).font_bold();
-                });
-                if !detail.is_empty() {
-                    ui.text(detail).mono().text_sm().muted().selectable();
-                }
-                match state {
-                    PermState::Pending => {
-                        ui.row().gap(6).children(|ui| {
-                            if ui.button(t!("agent.permission.allow")).small().primary().clicked() {
-                                *answer = Some((idx, PermState::Allowed, false));
-                            }
-                            if ui.button(t!("agent.permission.allow_always")).small().outline().clicked() {
-                                *answer = Some((idx, PermState::Allowed, true));
-                            }
-                            if ui.button(t!("agent.permission.deny")).small().ghost().clicked() {
-                                *answer = Some((idx, PermState::Denied, false));
-                            }
-                        });
-                    }
-                    PermState::Allowed => {
-                        ui.text(t!("agent.permission.allowed")).text_sm().text_color(theme.success);
-                    }
-                    PermState::Denied => {
-                        ui.text(t!("agent.permission.denied")).text_sm().text_color(theme.danger);
-                    }
-                    PermState::Expired => {
-                        ui.text(t!("agent.permission.expired")).text_sm().muted();
-                    }
-                }
-            });
-        }
-        Item::Thinking(_) | Item::Tool { .. } | Item::File(_) => {}
-    }
 }
 

@@ -35,8 +35,12 @@ pub struct CodeView {
     marks: Vec<Option<LineMarkKind>>,
     marks_version: u64,
     marks_at: Instant,
+    /// Vị trí cuộn dọc đọc từ vùng cuộn của CPUI (trượt mượt, quán tính như khung chat).
     scroll_y: f32,
     scroll_x: f32,
+    /// Vùng cuộn và khối bọc (kích thước vùng nhìn thấy) của khung hình trước.
+    area: Option<Response>,
+    frame: Option<Response>,
     dragging: bool,
     /// Đưa con trỏ vào tầm nhìn ở khung hình tới.
     follow: bool,
@@ -48,6 +52,7 @@ pub struct CodeView {
     pub goto: Option<String>,
     pub font_size: f32,
     pub read_only: bool,
+    demo_done: bool,
 }
 
 pub struct Events {
@@ -86,6 +91,8 @@ impl CodeView {
             marks_at: Instant::now() - Duration::from_secs(10),
             scroll_y: 0.0,
             scroll_x: 0.0,
+            area: None,
+            frame: None,
             dragging: false,
             follow: false,
             focus: false,
@@ -95,6 +102,7 @@ impl CodeView {
             goto: None,
             font_size: if size > 0.0 { size } else { 14.0 },
             read_only: false,
+            demo_done: false,
         }
     }
 
@@ -192,6 +200,17 @@ impl CodeView {
     pub fn show(&mut self, ui: &mut Ui<'_>, theme_id: &str) -> Events {
         let mut ev = Events { save: false };
         let p = style::pal(ui);
+        if let Some(a) = self.area {
+            self.scroll_y = ui.scroll_offset(&a);
+        }
+        // Chụp thử: `BRANCHPAD_DEMO_LINE=n` đưa con trỏ tới dòng n một lần.
+        if self.buf.version == 0 && !self.demo_done {
+            self.demo_done = true;
+            if let Some(n) = std::env::var("BRANCHPAD_DEMO_LINE").ok().and_then(|v| v.parse::<usize>().ok()) {
+                self.buf.set_cursor(Pos::new(n.saturating_sub(1), 0), false);
+                self.follow = true;
+            }
+        }
         self.refresh();
         self.find_bar(ui, &p);
         self.goto_bar(ui);
@@ -208,11 +227,15 @@ impl CodeView {
         let matches: Vec<(Pos, Pos)> = self.find.as_ref().map(|f| self.buf.find_all(&f.query, f.case)).unwrap_or_default();
         let focused = self.focus;
         let preedit = self.preedit.clone();
-        // Vị trí x của từng điểm cần vẽ, đo trước (đo cần `ui`, canvas chỉ có `Painter`).
-        let area = ui.canvas(Sizing::FILL, Sizing::FILL).ime().focusable().paint(|pt| {
-            let (w, h) = pt.size();
-            let first = (sy / lh).floor().max(0.0) as usize;
-            let last = (((sy + h) / lh).ceil() as usize + 1).min(self.buf.lines.len());
+        let view_h = self.view_h;
+        let content_h = self.buf.lines.len() as f32 * lh + view_h * 0.5;
+        // Canvas cao bằng cả file, nằm trong vùng cuộn của CPUI; chỉ vẽ các dòng quanh vùng nhìn thấy.
+        let ((area, scroll), frame) = ui.column().w_fill().h_fill().children_with_response(|ui| {
+            ui.scroll().w_fill().h_fill().children_with_response(|ui| {
+        ui.canvas(Sizing::FILL, content_h).ime().focusable().paint(|pt| {
+            let (w, _) = pt.size();
+            let first = ((sy / lh).floor() as isize - 10).max(0) as usize;
+            let last = (((sy + view_h) / lh).ceil() as usize + 10).min(self.buf.lines.len());
             let measure = |pt: &cpui::Painter<'_>, s: &str| -> f32 {
                 if s.is_ascii() && !s.contains('\t') {
                     s.len() as f32 * cw
@@ -221,7 +244,7 @@ impl CodeView {
                 }
             };
             for li in first..last {
-                let y = li as f32 * lh - sy;
+                let y = li as f32 * lh;
                 let line = &self.buf.lines[li];
                 if li == cur.line && sel.is_none() {
                     pt.rect(Rect::new(0.0, y, w, lh), p.hover.alpha(0.6));
@@ -260,9 +283,9 @@ impl CodeView {
                 draw(pt, at, line.len(), p.fg);
             }
             // Cột số dòng (vẽ đè lên chữ đã cuộn ngang).
-            pt.rect(Rect::new(0.0, 0.0, gutter, h), p.bg);
+            pt.rect(Rect::new(0.0, first as f32 * lh, gutter, (last - first) as f32 * lh), p.bg);
             for li in first..last {
-                let y = li as f32 * lh - sy;
+                let y = li as f32 * lh;
                 let n = (li + 1).to_string();
                 let nw = n.len() as f32 * cw;
                 let c = if li == cur.line { p.fg } else { p.muted.alpha(0.7) };
@@ -278,7 +301,7 @@ impl CodeView {
             if focused && cur.line >= first && cur.line < last {
                 let line = &self.buf.lines[cur.line];
                 let x = text_x - sx + measure(pt, &line[..cur.col]);
-                let y = cur.line as f32 * lh - sy;
+                let y = cur.line as f32 * lh;
                 if !preedit.is_empty() {
                     let pw = pt.measure(font, &preedit);
                     pt.rect(Rect::new(x, y, pw, lh), p.bg);
@@ -288,37 +311,44 @@ impl CodeView {
                     pt.rect(Rect::new(x, y + 2.0, 2.0, lh - 4.0), p.primary);
                 }
             }
+        })
+            })
         });
+        self.area = Some(scroll);
+        self.frame = Some(frame);
         if std::mem::take(&mut self.want_focus) {
             ui.focus(&area);
         }
         self.focus = area.focused();
-        self.handle_mouse(ui, &area, cw, lh, text_x);
+        self.handle_mouse(ui, &area, &frame, &scroll, cw, lh, text_x);
         if area.focused() {
             ev.save |= self.handle_keys(ui, &area);
         }
-        self.scroll(ui, &area, lh, cw, text_x);
-        if area.rect().h > 0.0 {
-            self.view_h = area.rect().h;
+        self.scroll(ui, &frame, &scroll, lh, cw, text_x);
+        if frame.rect().h > 0.0 {
+            self.view_h = frame.rect().h;
         }
-        // Ô gợi ý của bộ gõ mở ngay chỗ con trỏ.
+        // Ô gợi ý của bộ gõ mở ngay chỗ con trỏ (toạ độ canvas đã tính cả vị trí cuộn).
         let r = area.rect();
         let cx = text_x - self.scroll_x + self.x_of(ui, cw, self.buf.cur.line, self.buf.cur.col);
-        let cy = self.buf.cur.line as f32 * lh - self.scroll_y;
+        let cy = self.buf.cur.line as f32 * lh;
         ui.set_ime_caret(&area, Rect::new(r.x + cx, r.y + cy, 2.0, lh));
         ev
     }
 
-    fn handle_mouse(&mut self, ui: &mut Ui<'_>, area: &Response, cw: f32, lh: f32, text_x: f32) {
+    #[allow(clippy::too_many_arguments)]
+    fn handle_mouse(&mut self, ui: &mut Ui<'_>, area: &Response, frame: &Response, scroll: &Response, cw: f32, lh: f32, text_x: f32) {
+        // `area` là canvas cả file (toạ độ đã tính vị trí cuộn), `frame` là vùng nhìn thấy.
         let r = area.rect();
+        let v = frame.rect();
         let Some((px, py)) = ui.input().pointer else { return };
         let (x, y) = (px - r.x, py - r.y);
         let at = |me: &Self, ui: &Ui<'_>| {
-            let line = (((y + me.scroll_y) / lh).floor().max(0.0) as usize).min(me.buf.lines.len() - 1);
+            let line = ((y / lh).floor().max(0.0) as usize).min(me.buf.lines.len() - 1);
             let col = me.col_at(ui, cw, line, (x - text_x + me.scroll_x).max(0.0));
             Pos::new(line, col)
         };
-        let inside = x >= 0.0 && y >= 0.0 && x < r.w && y < r.h;
+        let inside = px >= v.x && py >= v.y && px < v.x + v.w && py < v.y + v.h;
         if ui.input().pressed && inside {
             let p = at(self, ui);
             let shift = ui.input().shift;
@@ -332,8 +362,9 @@ impl CodeView {
             }
             self.buf.cur = self.buf.clamp(p);
             // Kéo ra ngoài mép: cuộn theo.
-            if y < 0.0 || y > r.h {
-                self.follow = true;
+            if py < v.y || py > v.y + v.h {
+                let step = if py < v.y { -lh } else { lh };
+                ui.set_scroll_offset(scroll, (self.scroll_y + step).max(0.0));
             }
         }
         if ui.input().released {
@@ -515,20 +546,20 @@ impl CodeView {
         }
     }
 
-    fn scroll(&mut self, ui: &mut Ui<'_>, area: &Response, lh: f32, cw: f32, text_x: f32) {
-        let r = area.rect();
+    /// Cuộn dọc do vùng cuộn của CPUI lo (trượt mượt); ở đây chỉ cuộn ngang và đưa con trỏ vào tầm nhìn.
+    fn scroll(&mut self, ui: &mut Ui<'_>, frame: &Response, scroll: &Response, lh: f32, cw: f32, text_x: f32) {
+        let r = frame.rect();
         let hover = ui.input().pointer.is_some_and(|(x, y)| x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h);
         if hover {
-            self.scroll_y += ui.input().scroll;
             self.scroll_x += ui.input().scroll_x;
         }
         if self.follow && r.h > 0.0 {
             self.follow = false;
             let cy = self.buf.cur.line as f32 * lh;
             if cy < self.scroll_y {
-                self.scroll_y = cy;
+                ui.set_scroll_offset(scroll, cy);
             } else if cy + lh > self.scroll_y + r.h {
-                self.scroll_y = cy + lh - r.h;
+                ui.set_scroll_offset(scroll, cy + lh - r.h);
             }
             let cx = self.x_of(ui, cw, self.buf.cur.line, self.buf.cur.col);
             let room = r.w - text_x - 2.0 * cw;
@@ -538,8 +569,6 @@ impl CodeView {
                 self.scroll_x = cx - room;
             }
         }
-        let max_y = (self.buf.lines.len() as f32 * lh - r.h * 0.5).max(0.0);
-        self.scroll_y = self.scroll_y.clamp(0.0, max_y);
         self.scroll_x = self.scroll_x.max(0.0);
     }
 

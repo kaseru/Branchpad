@@ -38,7 +38,7 @@ pub enum Item {
 impl Item {
     /// Bước làm việc (gom vào nhóm thu gọn), không phải kết quả.
     pub fn is_work(&self) -> bool {
-        matches!(self, Item::Thinking(_) | Item::Tool { .. } | Item::File(_))
+        matches!(self, Item::Thinking(_) | Item::Tool { .. })
     }
 }
 
@@ -61,6 +61,8 @@ pub struct Session {
     pub record_id: String,
     pub created: i64,
     pub queued: Vec<String>,
+    /// Nhóm bước làm việc đang mở (theo chỉ số mục đầu nhóm); mặc định thu gọn.
+    pub expanded: BTreeSet<usize>,
     /// Trạng thái ảo hoá danh sách chat.
     pub view: ChatView,
 }
@@ -107,6 +109,7 @@ impl Session {
             record_id: new_record_id(id),
             created: branchpad_core::now_unix(),
             queued: Vec::new(),
+            expanded: BTreeSet::new(),
             view: ChatView::default(),
         }
     }

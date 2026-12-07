@@ -502,7 +502,28 @@ impl RepoTab {
                 Pane::Side => tab.sidebar(ui),
                 Pane::Center => tab.center(ui),
                 Pane::Editor => tab.editor_pane(ui),
-                Pane::Agent => tab.chat.show(ui),
+                Pane::Agent => {
+                    let p = style::pal(ui);
+                    tab.chat.chrome = Some(branchpad_chat::view::Chrome {
+                        bg: p.bg,
+                        card: p.card,
+                        border: p.border,
+                        fg: p.fg,
+                        muted: p.muted,
+                        primary: p.primary,
+                        on_primary: p.on_primary,
+                        hover: p.hover,
+                        tab_bar: p.tab_bar,
+                        tab_active: p.tab_active,
+                        success: p.success,
+                        danger: p.danger,
+                        warning: p.warning,
+                    });
+                    tab.chat.show(ui);
+                    if std::mem::take(&mut tab.chat.close_requested) {
+                        tab.show_agent = false;
+                    }
+                }
             });
         }
         fn min_w(p: Pane) -> f32 {

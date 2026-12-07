@@ -1,0 +1,714 @@
+//! Giao diện panel AI giống bản GPUI (`crates/app/src/repo_view/agent.rs`): tab phiên, thanh phiên, tin nhắn,
+//! nhóm bước làm việc, thẻ file / xin quyền / kết thúc lượt, ô soạn có chọn model / effort, màn trống.
+
+use std::cell::Cell;
+use std::hash::{Hash, Hasher};
+
+use branchpad_agent::{CliKind, ToolKind};
+use cpui::{Color, Font, IconName, Painter, Rect, Response, Sizing, Theme, Ui};
+
+use crate::icons;
+use crate::session::{Item, PermState, Session, ToolState};
+use crate::{t, ChatApp};
+
+/// Màu giao diện panel (app truyền vào theo theme; không có thì lấy từ theme CPUI).
+#[derive(Clone, Copy, Debug)]
+pub struct Chrome {
+    pub bg: Color,
+    pub card: Color,
+    pub border: Color,
+    pub fg: Color,
+    pub muted: Color,
+    pub primary: Color,
+    pub on_primary: Color,
+    pub hover: Color,
+    pub tab_bar: Color,
+    pub tab_active: Color,
+    pub success: Color,
+    pub danger: Color,
+    pub warning: Color,
+}
+
+impl Chrome {
+    pub fn from_theme(t: &Theme) -> Self {
+        Self {
+            bg: t.background,
+            card: t.surface,
+            border: t.border,
+            fg: t.foreground,
+            muted: t.muted_foreground,
+            primary: t.accent,
+            on_primary: t.accent_foreground,
+            hover: t.muted,
+            tab_bar: t.surface,
+            tab_active: t.background,
+            success: t.success,
+            danger: t.danger,
+            warning: t.warning,
+        }
+    }
+}
+
+const XS: f32 = 12.0;
+const SM: f32 = 14.0;
+
+thread_local! {
+    static HOVER: Cell<u64> = const { Cell::new(0) };
+}
+
+fn key_of(k: impl Hash) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    k.hash(&mut h);
+    h.finish() | 1
+}
+
+/// Ô vẽ bằng canvas có trạng thái hover (một ô trong cả cửa sổ).
+fn hot(ui: &mut Ui<'_>, key: impl Hash, w: impl Into<Sizing>, h: f32, draw: impl FnOnce(&mut Painter<'_>, bool)) -> Response {
+    let k = key_of(key);
+    let hovered = HOVER.with(|c| c.get() == k);
+    let r = ui.canvas(w, h).paint(|p| draw(p, hovered));
+    HOVER.with(|c| {
+        if r.hovered() {
+            c.set(k);
+        } else if c.get() == k {
+            c.set(0);
+        }
+    });
+    r
+}
+
+fn text_v(p: &mut Painter<'_>, f: Font, x: f32, h: f32, s: &str, c: Color) {
+    p.text(f, (x, (h - f.size * 1.25) / 2.0), s, c);
+}
+
+fn fit(p: &Painter<'_>, f: Font, s: &str, max: f32) -> String {
+    if p.measure(f, s) <= max {
+        return s.to_string();
+    }
+    let mut end = s.len();
+    while end > 0 && p.measure(f, &s[..end]) + p.measure(f, "…") > max {
+        end = s[..end].char_indices().next_back().map_or(0, |(i, _)| i);
+    }
+    format!("{}…", &s[..end])
+}
+
+/// Avatar tròn của agent: nền nhạt cùng màu, viền, logo bằng 55% cỡ.
+pub fn avatar(ui: &mut Ui<'_>, kind: CliKind, size: f32, c: &Chrome) {
+    let color = icons::agent_color(kind, c.fg);
+    ui.canvas(size, size).paint(|p| {
+        p.rounded(Rect::new(0.0, 0.0, size, size), size / 2.0, color.alpha(0.3));
+        p.rounded(Rect::new(1.0, 1.0, size - 2.0, size - 2.0), size / 2.0 - 1.0, c.bg);
+        p.rounded(Rect::new(1.0, 1.0, size - 2.0, size - 2.0), size / 2.0 - 1.0, color.alpha(0.14));
+        let s = size * 0.55;
+        icons::agent(p, kind, Rect::new((size - s) / 2.0, (size - s) / 2.0, s, s), color);
+    });
+}
+
+fn tool_icon(kind: ToolKind) -> IconName {
+    match kind {
+        ToolKind::Read => IconName::File,
+        ToolKind::Edit => IconName::Edit,
+        ToolKind::Command => IconName::Terminal,
+        ToolKind::Search => IconName::Search,
+        ToolKind::Web => IconName::Globe,
+        ToolKind::Other => IconName::Wrench,
+    }
+}
+
+/// Việc chọn trong khung chat (xử lý sau khi vẽ).
+pub enum Act {
+    Toggle(usize),
+    Answer(usize, PermState, bool),
+    Starter(&'static str),
+}
+
+impl ChatApp {
+    pub(crate) fn chrome(&self, ui: &Ui<'_>) -> Chrome {
+        self.chrome.unwrap_or_else(|| Chrome::from_theme(&ui.theme()))
+    }
+
+    /// Tab phiên (bản GPUI: cao 32, nền thanh tab, tab rộng tối đa 180, viền phải).
+    pub(crate) fn tabs(&mut self, ui: &mut Ui<'_>) {
+        let c = self.chrome(ui);
+        let mut select = None;
+        let mut close = None;
+        let mut add = false;
+        let mut history = false;
+        ui.row().w_fill().h(32).items_center().bg(c.tab_bar).children(|ui| {
+            ui.scroll().flex_row().w_fill().h(32).children(|ui| {
+                for (i, s) in self.sessions.iter().enumerate() {
+                    let active = i == self.active;
+                    let title = if s.title.is_empty() { t!("agent.session.new").to_string() } else { s.title.clone() };
+                    let running = s.is_running();
+                    let failed = !running && s.items.last().is_some_and(|it| matches!(it, Item::TurnEnd { ok: false, .. }));
+                    let w = (8.0 + 14.0 + 6.0 + title.chars().count() as f32 * 7.4 + 6.0 + if running || failed { 18.0 } else { 0.0 } + 20.0).min(180.0);
+                    let r = hot(ui, ("tab", s.id), w, 32.0, |p, hov| {
+                        let (w, h) = p.size();
+                        if active {
+                            p.rect(Rect::new(0.0, 0.0, w, h), c.tab_active);
+                        } else if hov {
+                            p.rect(Rect::new(0.0, 0.0, w, h), c.hover);
+                        }
+                        p.rect(Rect::new(w - 1.0, 0.0, 1.0, h), c.border);
+                        icons::agent(p, s.cli, Rect::new(8.0, (h - 14.0) / 2.0, 14.0, 14.0), icons::agent_color(s.cli, c.fg));
+                        let f = Font::ui(SM);
+                        let room = w - 28.0 - 24.0 - if running || failed { 18.0 } else { 0.0 };
+                        let label = fit(p, f, &title, room);
+                        text_v(p, f, 28.0, h, &label, if active { c.fg } else { c.muted });
+                        let sx = 28.0 + p.measure(f, &label) + 6.0;
+                        if running {
+                            p.icon(IconName::Loader, Rect::new(sx, (h - 12.0) / 2.0, 12.0, 12.0), c.primary);
+                        } else if failed {
+                            icons::circle_mark(p, false, Rect::new(sx, (h - 12.0) / 2.0, 12.0, 12.0), c.danger);
+                        }
+                        text_v(p, Font::ui(XS), w - 16.0, h, "×", c.muted);
+                    });
+                    let x = ui.input().pointer.map_or(-1.0, |(px, _)| px - r.rect().x);
+                    if r.clicked() {
+                        if x > r.rect().w - 20.0 {
+                            close = Some(i);
+                        } else {
+                            select = Some(i);
+                        }
+                    }
+                }
+            });
+            ui.row().h(32).px(4).gap(2).items_center().children(|ui| {
+                let b = ui.button("").icon(IconName::History).small().tooltip(t!("agent.history.tooltip"));
+                history = if self.show_history { b.outline() } else { b.ghost() }.clicked();
+                add = ui.button("").icon(IconName::Plus).small().ghost().tooltip(t!("agent.session.new_tooltip")).clicked();
+                if ui.button("").icon(IconName::PanelRight).small().ghost().tooltip(t!("agent.panel.close")).clicked() {
+                    self.close_requested = true;
+                }
+            });
+        });
+        ui.separator();
+        if let Some(i) = select {
+            self.active = i;
+            self.show_history = false;
+        }
+        if let Some(i) = close {
+            if let Some(run) = &self.sessions[i].run {
+                run.cancel();
+            }
+            self.sessions.remove(i);
+            if self.sessions.is_empty() {
+                self.sessions.push(Session::new(self.next_id, CliKind::from_id(&self.settings.agent_cli).unwrap_or_default()));
+                self.next_id += 1;
+            }
+            if self.active >= self.sessions.len() || self.active > i {
+                self.active = self.active.saturating_sub(1);
+            }
+        }
+        if add {
+            self.new_session();
+        }
+        if history {
+            self.show_history = !self.show_history;
+            if self.show_history {
+                self.history = self.history_dir.as_deref().and_then(|d| branchpad_core::agent_history::list_sessions(d).ok()).unwrap_or_default();
+            }
+        }
+    }
+
+    /// Thanh phiên (cao 36): chưa chạy thì chọn CLI; đã chạy thì CLI, nơi chạy và viên trạng thái.
+    pub(crate) fn session_bar(&mut self, ui: &mut Ui<'_>) {
+        let c = self.chrome(ui);
+        let repo_name = self.repo.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let s = &mut self.sessions[self.active];
+        let mut pick = None;
+        ui.row().w_fill().h(36).px(8).gap(4).items_center().children(|ui| {
+            if s.is_blank() {
+                for k in CliKind::ALL {
+                    let sel = k == s.cli;
+                    let label = k.label();
+                    let w = 8.0 + 14.0 + 6.0 + label.chars().count() as f32 * 7.0 + 10.0;
+                    let r = hot(ui, ("cli", k as u8), w, 24.0, |p, hov| {
+                        let (w, h) = p.size();
+                        if sel {
+                            p.rounded(Rect::new(0.0, 0.0, w, h), 6.0, c.border);
+                            p.rounded(Rect::new(1.0, 1.0, w - 2.0, h - 2.0), 5.0, c.card);
+                        } else if hov {
+                            p.rounded(Rect::new(0.0, 0.0, w, h), 6.0, c.hover);
+                        }
+                        icons::agent(p, k, Rect::new(8.0, (h - 14.0) / 2.0, 14.0, 14.0), icons::agent_color(k, c.fg));
+                        text_v(p, Font::ui(XS), 28.0, h, label, c.fg);
+                    });
+                    if r.clicked() {
+                        pick = Some(k);
+                    }
+                }
+            } else {
+                let (label, color) = if s.is_running() {
+                    (t!("agent.status.running"), c.primary)
+                } else {
+                    match s.items.iter().rev().find_map(|i| if let Item::TurnEnd { ok, .. } = i { Some(*ok) } else { None }) {
+                        Some(true) => (t!("agent.status.done"), c.success),
+                        Some(false) => (t!("agent.status.failed"), c.danger),
+                        None => (t!("agent.status.idle"), c.muted),
+                    }
+                };
+                let kind = s.cli;
+                ui.canvas(16, 16).paint(|p| icons::agent(p, kind, Rect::new(0.0, 0.0, 16.0, 16.0), icons::agent_color(kind, c.fg)));
+                ui.text(kind.label()).text_size(SM).font_weight(cpui::FontWeight::MEDIUM);
+                let place = s.run_dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(repo_name);
+                ui.text(place).text_size(XS).muted().truncate().w_fill();
+                let running = s.is_running();
+                ui.row().px(8).py(1).gap(4).items_center().rounded_full().bg(color.alpha(0.14)).children(|ui| {
+                    if running {
+                        ui.icon(IconName::Loader).size(12).text_color(color);
+                    }
+                    ui.text(label).text_size(XS).font_weight(cpui::FontWeight::MEDIUM).text_color(color);
+                });
+            }
+        });
+        ui.separator();
+        if let Some(k) = pick {
+            s.cli = k;
+            s.model = None;
+            s.effort = None;
+        }
+    }
+
+    /// Màn trống của phiên mới: avatar 48, tiêu đề, gợi ý, ba câu mở đầu.
+    pub(crate) fn welcome(&mut self, ui: &mut Ui<'_>, c: &Chrome) -> Option<&'static str> {
+        const STARTERS: [&str; 3] = ["agent.starter.explain", "agent.starter.review", "agent.starter.tests"];
+        let kind = self.sessions[self.active].cli;
+        let mut picked = None;
+        ui.scroll().w_fill().h_fill().px(16).py(24).gap(16).items_center().children(|ui| {
+            avatar(ui, kind, 48.0, c);
+            ui.column().gap(4).items_center().children(|ui| {
+                ui.text(t!("agent.empty.title", cli = kind.label())).text_size(16).font_bold();
+                ui.text(t!("agent.empty.hint")).text_size(SM).muted().text_align(cpui::Align::Center);
+            });
+            ui.column().w_fill().gap(8).children(|ui| {
+                for key in STARTERS {
+                    let text = crate::i18n::tr(key);
+                    let r = hot(ui, ("starter", key), Sizing::FILL, 38.0, |p, hov| {
+                        let (w, h) = p.size();
+                        p.rounded(Rect::new(0.0, 0.0, w, h), 6.0, if hov { c.primary.alpha(0.5) } else { c.border });
+                        p.rounded(Rect::new(1.0, 1.0, w - 2.0, h - 2.0), 5.0, if hov { c.hover } else { c.bg });
+                        p.icon(IconName::Sparkle, Rect::new(12.0, (h - 14.0) / 2.0, 14.0, 14.0), c.primary);
+                        let s = fit(p, Font::ui(SM), text, w - 44.0);
+                        text_v(p, Font::ui(SM), 34.0, h, &s, c.fg);
+                    });
+                    if r.clicked() {
+                        picked = Some(text);
+                    }
+                }
+            });
+        });
+        picked
+    }
+
+    /// Ô soạn (bản GPUI): thẻ bo 16, viền màu chính khi đang gõ, ô nhập không viền, hàng dưới có model / effort,
+    /// gợi ý phím, Stop, Run / Continue / Queue.
+    pub(crate) fn composer(&mut self, ui: &mut Ui<'_>) {
+        let c = self.chrome(ui);
+        let i = self.active;
+        let running = self.sessions[i].is_running();
+        let can_resume = self.sessions[i].cli_session.is_some();
+        let (send_label, hint) = if running {
+            (t!("agent.button.queue"), t!("agent.composer.hint_running"))
+        } else if can_resume {
+            (t!("agent.button.continue"), t!("agent.composer.hint_continue"))
+        } else {
+            (t!("agent.button.run"), t!("agent.composer.hint"))
+        };
+        let mut send = false;
+        let mut stop = false;
+        let mut unqueue = None;
+        let focused = self.composer_focused;
+        let mut field_theme = ui.theme();
+        field_theme.background = c.card;
+        field_theme.surface = c.card;
+        field_theme.border = c.card;
+        field_theme.border_strong = c.card;
+        field_theme.ring = c.card.alpha(0.0);
+        // Viền ô nhập lúc focus pha từ `accent`: cũng đặt bằng nền thẻ (viền xanh vẽ ở thẻ bên ngoài).
+        field_theme.accent = c.card;
+        let wide = self.panel_w >= 480.0;
+        let kind = self.sessions[i].cli;
+        let models = self.models(kind);
+        ui.column().w_fill().px(12).pt(4).pb(8).gap(6).children(|ui| {
+            let queued = &self.sessions[i].queued;
+            if !queued.is_empty() {
+                let title = if running { t!("agent.queue.title", n = queued.len()) } else { t!("agent.queue.paused", n = queued.len()) };
+                ui.row().px(4).children(|ui| {
+                    ui.text(title).text_size(XS).muted();
+                });
+                for (q, text) in queued.iter().enumerate() {
+                    ui.key(("queued", q), |ui| {
+                        ui.row().w_fill().gap(8).pl(10).pr(4).py(4).items_center().rounded_lg().border(1, c.border).bg(c.bg).children(|ui| {
+                            ui.text(text.lines().next().unwrap_or_default()).text_size(SM).truncate().w_fill();
+                            if ui.button("").icon(IconName::Close).small().ghost().tooltip(t!("agent.queue.remove")).clicked() {
+                                unqueue = Some(q);
+                            }
+                        });
+                    });
+                }
+            }
+            ui.column()
+                .w_fill()
+                .rounded(16)
+                .border(1, if focused { c.primary } else { c.border })
+                .bg(c.card)
+                .shadow_sm()
+                .children(|ui| {
+                    ui.column().w_fill().px(4).pt(6).children(|ui| {
+                        let r = ui.with_theme(field_theme, |ui| {
+                            ui.textarea(&mut self.input).multiline(3).placeholder(t!("agent.input.placeholder")).autofocus().response()
+                        });
+                        self.composer_focused = r.focused();
+                        // CPUI 0.1.4: Enter trong ô nhiều dòng luôn chèn xuống dòng; Enter không kèm Shift thì gửi
+                        // phần chữ đã cắt khoảng trắng.
+                        if ui.key_pressed_on(&r, cpui::Key::Enter) && !ui.input().shift {
+                            send = true;
+                        }
+                    });
+                    // Hàng dưới: chọn model / effort, gợi ý, Stop, Run. Panel hẹp thì nút gửi xuống dòng riêng.
+                    let empty = self.input.trim().is_empty();
+                    let buttons = |ui: &mut Ui<'_>, send: &mut bool, stop: &mut bool| {
+                        if running {
+                            *stop = ui.button(t!("agent.button.stop")).small().danger().clicked();
+                        }
+                        *send |= ui.button(send_label).icon(IconName::ArrowUp).small().primary().disabled(empty).clicked();
+                    };
+                    if self.panel_w >= 440.0 {
+                        ui.row().w_fill().px(10).pb(8).pt(4).gap(6).items_center().children(|ui| {
+                            self.model_picker(ui, &c, kind, &models);
+                            self.effort_picker(ui, kind);
+                            ui.spacer();
+                            if wide {
+                                ui.text(hint).text_size(XS).muted().truncate();
+                            }
+                            buttons(ui, &mut send, &mut stop);
+                        });
+                    } else {
+                        ui.row().w_fill().px(10).pt(4).gap(4).items_center().children(|ui| {
+                            self.model_picker(ui, &c, kind, &models);
+                            self.effort_picker(ui, kind);
+                        });
+                        ui.row().w_fill().px(10).pb(8).pt(2).gap(6).items_center().children(|ui| {
+                            ui.spacer();
+                            buttons(ui, &mut send, &mut stop);
+                        });
+                    }
+                });
+        });
+        if let Some(q) = unqueue {
+            self.sessions[i].queued.remove(q);
+        }
+        if stop {
+            let s = &mut self.sessions[i];
+            if let Some(run) = &s.run {
+                run.cancel();
+                s.stopping = true;
+            }
+        }
+        if send && !self.input.trim().is_empty() {
+            let prompt = std::mem::take(&mut self.input).trim().to_string();
+            self.show_history = false;
+            self.send(i, prompt, Some(ui.waker()));
+        }
+    }
+
+    /// Nút chọn model: logo agent + tên model, bấm mở menu có dấu chọn.
+    fn model_picker(&mut self, ui: &mut Ui<'_>, c: &Chrome, kind: CliKind, models: &[(String, String)]) {
+        let s = &mut self.sessions[self.active];
+        let label = match &s.model {
+            Some(m) => models.iter().find(|(v, _)| v == m).map_or_else(|| m.clone(), |(_, l)| l.clone()),
+            None => t!("agent.model.default").to_string(),
+        };
+        let w = 8.0 + 14.0 + 6.0 + label.chars().count() as f32 * 6.9 + 18.0;
+        let r = hot(ui, "model-picker", w, 24.0, |p, hov| {
+            let (w, h) = p.size();
+            if hov {
+                p.rounded(Rect::new(0.0, 0.0, w, h), 6.0, c.hover);
+            }
+            icons::agent(p, kind, Rect::new(6.0, (h - 14.0) / 2.0, 14.0, 14.0), icons::agent_color(kind, c.fg));
+            text_v(p, Font::ui(XS), 26.0, h, &label, c.fg);
+            p.icon(IconName::ChevronDown, Rect::new(w - 16.0, (h - 12.0) / 2.0, 12.0, 12.0), c.muted);
+        });
+        let mut pick: Option<Option<String>> = None;
+        ui.dropdown_menu(&r).children(|ui| {
+            if ui.menu_item(t!("agent.model.default")).checked(s.model.is_none()).clicked() {
+                pick = Some(None);
+            }
+            for (v, l) in models {
+                if ui.menu_item(l).checked(s.model.as_deref() == Some(v.as_str())).clicked() {
+                    pick = Some(Some(v.clone()));
+                }
+            }
+        });
+        if let Some(m) = pick {
+            s.model = m;
+        }
+    }
+
+    fn effort_picker(&mut self, ui: &mut Ui<'_>, kind: CliKind) {
+        let efforts = kind.efforts();
+        if efforts.is_empty() {
+            return;
+        }
+        let s = &mut self.sessions[self.active];
+        let label = match &s.effort {
+            Some(e) => t!("agent.effort.value", e = e),
+            None => t!("agent.effort.default").to_string(),
+        };
+        let r = ui.button(label).small().ghost().tooltip(t!("agent.effort.tooltip")).response();
+        let mut pick: Option<Option<String>> = None;
+        ui.dropdown_menu(&r).children(|ui| {
+            if ui.menu_item(t!("agent.effort.default")).checked(s.effort.is_none()).clicked() {
+                pick = Some(None);
+            }
+            for e in efforts {
+                if ui.menu_item(*e).checked(s.effort.as_deref() == Some(*e)).clicked() {
+                    pick = Some(Some(e.to_string()));
+                }
+            }
+        });
+        if let Some(e) = pick {
+            s.effort = e;
+        }
+    }
+}
+
+/// Một dòng của khung chat: tin nhắn, nhóm bước làm việc, thẻ.
+#[allow(clippy::too_many_arguments)]
+pub fn row(ui: &mut Ui<'_>, s: &Session, start: usize, end: usize, running: bool, width: f32, c: &Chrome, acts: &mut Vec<Act>) {
+    let it = &s.items[start];
+    if it.is_work() {
+        let live = running && end == s.items.len();
+        work_group(ui, s, start, end, live, c, acts);
+        return;
+    }
+    match it {
+        Item::User(text) => {
+            ui.row().w_fill().justify_end().children(|ui| {
+                ui.column().max_w((width * 0.85).max(120.0)).px(14).py(10).rounded(12).bg(c.primary.alpha(0.12)).border(1, c.primary.alpha(0.25)).children(|ui| {
+                    ui.text(text).text_size(SM).selectable();
+                });
+            });
+        }
+        Item::Text(text) => {
+            ui.row().w_fill().gap(8).items_start().children(|ui| {
+                avatar(ui, s.cli, 22.0, c);
+                ui.column().w_fill().pt(2).children(|ui| crate::markdown::show(ui, text));
+            });
+        }
+        Item::File(rel) => {
+            let (name, dir) = rel.rsplit_once('/').map_or((rel.as_str(), ""), |(d, n)| (n, d));
+            ui.row().w_fill().pl(30).children(|ui| {
+                hot(ui, ("file", start), Sizing::FILL, 30.0, |p, hov| {
+                    let (w, h) = p.size();
+                    p.rounded(Rect::new(0.0, 0.0, w, h), 6.0, c.success.alpha(0.35));
+                    p.rounded(Rect::new(1.0, 1.0, w - 2.0, h - 2.0), 5.0, c.bg);
+                    p.rounded(Rect::new(1.0, 1.0, w - 2.0, h - 2.0), 5.0, c.success.alpha(if hov { 0.16 } else { 0.08 }));
+                    p.icon(IconName::Edit, Rect::new(8.0, (h - 16.0) / 2.0, 16.0, 16.0), c.success);
+                    let f = Font::ui(SM);
+                    text_v(p, f, 30.0, h, name, c.fg);
+                    let nx = 30.0 + p.measure(f, name) + 8.0;
+                    let vd = t!("agent.file.view_diff");
+                    let vw = p.measure(Font::ui(XS), vd);
+                    let d = fit(p, Font::ui(XS), dir, w - nx - vw - 20.0);
+                    text_v(p, Font::ui(XS), nx, h, &d, c.muted);
+                    text_v(p, Font::ui(XS), w - vw - 10.0, h, vd, c.success);
+                });
+            });
+        }
+        Item::Warning(text) => notice(ui, false, c.warning, text, c),
+        Item::Error(text) => notice(ui, false, c.danger, text, c),
+        Item::TurnEnd { ok, text } => {
+            let color = if *ok { c.success } else { c.muted };
+            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                ui.column().w_fill().h(1).bg(c.border).children(|_| {});
+                ui.row().px(8).py(2).gap(4).items_center().rounded_full().bg(color.alpha(0.14)).border(1, color.alpha(0.5)).children(|ui| {
+                    ui.canvas(12, 12).paint(|p| icons::circle_mark(p, *ok, Rect::new(0.0, 0.0, 12.0, 12.0), color));
+                    ui.text(text).text_size(XS).text_color(c.fg);
+                });
+                ui.column().w_fill().h(1).bg(c.border).children(|_| {});
+            });
+        }
+        Item::Permission { tool, detail, state, .. } => {
+            let (accent, done) = match state {
+                PermState::Pending => (c.warning, None),
+                PermState::Allowed => (c.success, Some((true, t!("agent.permission.allowed")))),
+                PermState::Denied => (c.danger, Some((false, t!("agent.permission.denied")))),
+                PermState::Expired => (c.muted, Some((false, t!("agent.permission.expired")))),
+            };
+            ui.row().w_fill().pl(30).children(|ui| {
+                ui.column().w_fill().p(10).gap(8).rounded_md().border(1, accent.alpha(0.45)).bg(accent.alpha(0.08)).children(|ui| {
+                    ui.row().gap(8).items_center().children(|ui| {
+                        let kind = s.cli;
+                        ui.canvas(14, 14).paint(|p| icons::agent(p, kind, Rect::new(0.0, 0.0, 14.0, 14.0), icons::agent_color(kind, c.fg)));
+                        ui.text(t!("agent.permission.title", cli = s.cli.label(), tool = tool)).text_size(SM);
+                    });
+                    if !detail.is_empty() {
+                        ui.column().w_fill().px(8).py(4).rounded_md().bg(c.card).children(|ui| {
+                            ui.text(detail).text_size(XS).mono().selectable();
+                        });
+                    }
+                    match done {
+                        None => {
+                            ui.row().gap(6).children(|ui| {
+                                if ui.button(t!("agent.permission.allow")).small().primary().clicked() {
+                                    acts.push(Act::Answer(start, PermState::Allowed, false));
+                                }
+                                if ui.button(t!("agent.permission.allow_always")).small().outline().tooltip(t!("agent.permission.allow_always_tooltip")).clicked() {
+                                    acts.push(Act::Answer(start, PermState::Allowed, true));
+                                }
+                                if ui.button(t!("agent.permission.deny")).small().ghost().clicked() {
+                                    acts.push(Act::Answer(start, PermState::Denied, false));
+                                }
+                            });
+                        }
+                        Some((ok, label)) => {
+                            ui.row().gap(6).items_center().children(|ui| {
+                                ui.canvas(12, 12).paint(|p| icons::circle_mark(p, ok, Rect::new(0.0, 0.0, 12.0, 12.0), accent));
+                                ui.text(label).text_size(XS).text_color(accent);
+                            });
+                        }
+                    }
+                });
+            });
+        }
+        Item::Thinking(_) | Item::Tool { .. } => {}
+    }
+}
+
+/// Khối cảnh báo / lỗi: thụt 30, nền nhạt cùng màu, vòng tròn dấu X.
+fn notice(ui: &mut Ui<'_>, ok: bool, color: Color, text: &str, c: &Chrome) {
+    ui.row().w_fill().pl(30).children(|ui| {
+        ui.row().w_fill().gap(8).items_start().p(10).rounded_md().bg(color.alpha(0.10)).border(1, color.alpha(0.3)).children(|ui| {
+            ui.canvas(16, 16).paint(|p| icons::circle_mark(p, ok, Rect::new(0.0, 0.0, 16.0, 16.0), color));
+            ui.text(text).text_size(SM).text_color(c.fg).selectable().w_fill();
+        });
+    });
+}
+
+/// Nhóm bước làm việc (bản GPUI `render_agent_work_group`): một dòng tiêu đề gọn, bấm để mở các bước.
+fn work_group(ui: &mut Ui<'_>, s: &Session, start: usize, end: usize, live: bool, c: &Chrome, acts: &mut Vec<Act>) {
+    let steps = &s.items[start..end];
+    let tools = steps.iter().filter(|i| matches!(i, Item::Tool { .. })).count();
+    let failed = steps.iter().filter(|i| matches!(i, Item::Tool { state: ToolState::Failed, .. })).count();
+    let open = s.expanded.contains(&start);
+    let headline = if live {
+        let last = steps.iter().rev().find_map(|i| match i {
+            Item::Tool { name, detail, .. } => Some(format!("{name}  {detail}")),
+            _ => None,
+        });
+        match (s.stopping, last) {
+            (true, _) => t!("agent.stopping").to_string(),
+            (false, Some(l)) => l,
+            (false, None) => t!("agent.log.thinking").to_string(),
+        }
+    } else if tools == 0 {
+        t!("agent.log.thoughts").to_string()
+    } else {
+        t!("agent.log.steps", n = tools)
+    };
+    ui.column().w_fill().pl(30).gap(4).children(|ui| {
+        let r = hot(ui, ("work", start), Sizing::FILL, 26.0, |p, hov| {
+            let (w, h) = p.size();
+            if hov {
+                p.rounded(Rect::new(0.0, 0.0, w, h), 6.0, c.hover);
+            }
+            let fg = if hov { c.fg } else { c.muted };
+            let ir = Rect::new(8.0, (h - 14.0) / 2.0, 14.0, 14.0);
+            if live {
+                p.icon(IconName::Loader, ir, c.primary);
+            } else {
+                icons::circle_mark(p, failed == 0, ir, if failed > 0 { c.danger } else { c.muted });
+            }
+            let f = if live { Font::mono(XS) } else { Font::ui(XS) };
+            let fail = if failed > 0 && !live { t!("agent.log.failed", n = failed) } else { String::new() };
+            let fw = if fail.is_empty() { 0.0 } else { p.measure(Font::ui(XS), &fail) + 8.0 };
+            let s = fit(p, f, &headline, w - 30.0 - fw - 24.0);
+            text_v(p, f, 30.0, h, &s, fg);
+            if !fail.is_empty() {
+                text_v(p, Font::ui(XS), w - 24.0 - fw, h, &fail, c.danger);
+            }
+            p.icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, Rect::new(w - 20.0, (h - 14.0) / 2.0, 14.0, 14.0), fg);
+        });
+        if r.clicked() {
+            acts.push(Act::Toggle(start));
+        }
+        if open {
+            ui.row().w_fill().pl(8).children(|ui| {
+                ui.column().w(1).h_fill().bg(c.border).children(|_| {});
+                ui.column().w_fill().pl(12).py(4).gap(6).children(|ui| {
+                    for (k, it) in steps.iter().enumerate() {
+                        ui.key(start + k, |ui| match it {
+                            Item::Thinking(text) => {
+                                ui.row().w_fill().children(|ui| {
+                                    ui.column().w(2).h_fill().bg(c.border).children(|_| {});
+                                    ui.column().pl(8).w_fill().children(|ui| {
+                                        ui.text(text.chars().take(300).collect::<String>()).text_size(XS).italic().muted();
+                                    });
+                                });
+                            }
+                            Item::Tool { kind, name, detail, state, summary, .. } => {
+                                ui.row().w_fill().gap(6).items_center().children(|ui| {
+                                    let st = *state;
+                                    ui.canvas(12, 12).paint(|p| {
+                                        let r = Rect::new(0.0, 0.0, 12.0, 12.0);
+                                        match st {
+                                            ToolState::Running => p.icon(IconName::Loader, r, c.primary),
+                                            ToolState::Ok => icons::circle_mark(p, true, r, c.success),
+                                            ToolState::Failed => icons::circle_mark(p, false, r, c.danger),
+                                        }
+                                    });
+                                    ui.icon(tool_icon(*kind)).size(12).text_color(c.muted);
+                                    ui.text(name).text_size(XS).font_bold();
+                                    ui.text(detail).text_size(XS).mono().muted().truncate().w_fill();
+                                });
+                                if *state == ToolState::Failed {
+                                    let msg = if summary.is_empty() { t!("agent.tool.failed").to_string() } else { summary.clone() };
+                                    ui.row().pl(18).children(|ui| {
+                                        ui.text(msg).text_size(XS).text_color(c.danger);
+                                    });
+                                }
+                            }
+                            _ => {}
+                        });
+                    }
+                });
+            });
+        }
+    });
+}
+
+/// Xử lý việc chọn trong khung chat.
+pub fn apply(s: &mut Session, acts: Vec<Act>) -> Option<&'static str> {
+    let mut starter = None;
+    for a in acts {
+        match a {
+            Act::Toggle(i) => {
+                if !s.expanded.remove(&i) {
+                    s.expanded.insert(i);
+                }
+            }
+            Act::Starter(t) => starter = Some(t),
+            Act::Answer(idx, decision, always) => {
+                if let Some(Item::Permission { id, tool, input, state, .. }) = s.items.get_mut(idx) {
+                    let allow = decision == PermState::Allowed;
+                    match s.run.as_ref().map(|r| r.respond_permission(id, allow, input)) {
+                        Some(Ok(())) => {
+                            *state = decision;
+                            if always {
+                                s.always_allow.insert(tool.clone());
+                            }
+                        }
+                        Some(Err(e)) => {
+                            *state = PermState::Expired;
+                            s.items.push(Item::Error(t!("agent.permission.send_failed", e = e)));
+                        }
+                        None => *state = PermState::Expired,
+                    }
+                }
+            }
+        }
+    }
+    starter
+}

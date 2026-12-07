@@ -86,7 +86,7 @@ impl RepoTab {
         });
         ui.separator();
         if let Some(t) = pick {
-            self.side = t;
+            self.switch_side(t);
             if t == SideTab::Search {
                 self.search.focus = true;
             }
@@ -206,6 +206,8 @@ impl RepoTab {
         let mut quick = false;
         let mut new_file = false;
         let mut new_folder = false;
+        let mut toggle_center = false;
+        let center_on = self.force_center();
         ui.column().w_fill().p(4).gap(4).children(|ui| {
             // Ô tìm file dạng viên, bấm mở Cmd+P.
             let r = row(ui, "files-search", 26.0, false, p, |pt, _| {
@@ -221,10 +223,17 @@ impl RepoTab {
                 new_file = ui.button("File").icon(IconName::Plus).small().ghost().clicked();
                 new_folder = ui.button(t!("sidebar.files.folder")).icon(IconName::Plus).small().ghost().clicked();
                 ui.spacer();
+                // Hiện / ẩn cột lịch sử + chi tiết (mặc định ẩn ở tab Files), như bản GPUI.
+                let tip = if center_on { t!("sidebar.files.hide_history") } else { t!("sidebar.files.show_history") };
+                let b = ui.button("").icon(IconName::GitBranch).small().tooltip(tip);
+                toggle_center = if center_on { b.outline() } else { b.ghost() }.clicked();
             });
         });
         if quick {
             self.quick = Some((String::new(), false));
+        }
+        if toggle_center {
+            self.toggle_center();
         }
         if new_file {
             self.prompt = Some((Prompt::NewFile { dir: root.clone() }, String::new(), false));

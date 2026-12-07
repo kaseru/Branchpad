@@ -78,7 +78,8 @@ pub struct RepoTab {
     pub side: SideTab,
     pub commit_msg: String,
     pub amend: bool,
-    show_center: bool,
+    /// Ở tab Files / Search cột giữa (lịch sử + chi tiết) ẩn để nhường chỗ cho trình soạn; Cmd+Alt+H hiện lại.
+    force_center: bool,
     show_editor: bool,
     show_agent: bool,
     left_w: f32,
@@ -142,7 +143,7 @@ impl RepoTab {
             },
             commit_msg: String::new(),
             amend: false,
-            show_center: true,
+            force_center: false,
             show_editor: !state.hide_editor,
             show_agent: state.show_agent,
             left_w: 280.0,
@@ -197,6 +198,35 @@ impl RepoTab {
             }
             _ => {}
         }
+    }
+
+    /// Cột giữa (lịch sử + chi tiết) ẩn ở tab Files / Search để trình soạn có chỗ, trừ khi bật lại (Cmd+Alt+H).
+    pub fn center_visible(&self) -> bool {
+        !matches!(self.side, SideTab::Files | SideTab::Search) || self.force_center
+    }
+
+    /// Trình soạn hiện khi bật, hoặc luôn hiện khi cột giữa đang ẩn.
+    pub fn editor_visible(&self) -> bool {
+        self.show_editor || !self.center_visible()
+    }
+
+    pub fn toggle_center(&mut self) {
+        self.force_center = !self.force_center;
+        if matches!(self.side, SideTab::Files | SideTab::Search) && !self.force_center {
+            self.show_editor = true;
+        }
+    }
+
+    /// Đổi mục cột trái. Sang Changes / All Commits mà trình soạn chưa mở file nào thì ẩn nó cho gọn.
+    pub fn switch_side(&mut self, tab: SideTab) {
+        self.side = tab;
+        if !matches!(tab, SideTab::Files | SideTab::Search) && self.editor.tabs.is_empty() {
+            self.show_editor = false;
+        }
+    }
+
+    pub fn force_center(&self) -> bool {
+        self.force_center
     }
 
     pub fn workdir(&self) -> &Path {
@@ -282,25 +312,30 @@ impl RepoTab {
             self.unstage_all();
         }
         if ui.action(Command::ToggleEditor) {
-            self.show_editor = !self.show_editor;
+            if self.center_visible() {
+                self.show_editor = !self.show_editor;
+            } else {
+                // Chỉ còn trình soạn trên màn: không ẩn nó, hiện lại cột giữa.
+                self.force_center = true;
+            }
         }
         if ui.action(Command::ToggleCenter) {
-            self.show_center = !self.show_center;
+            self.toggle_center();
         }
         if ui.action(Command::ToggleAgent) {
             self.show_agent = !self.show_agent;
         }
         if ui.action(Command::FilesTab) {
-            self.side = SideTab::Files;
+            self.switch_side(SideTab::Files);
         }
         if ui.action(Command::ChangesTab) {
-            self.side = SideTab::Changes;
+            self.switch_side(SideTab::Changes);
         }
         if ui.action(Command::GitTab) {
-            self.side = SideTab::Commits;
+            self.switch_side(SideTab::Commits);
         }
         if ui.action(Command::FindInFiles) {
-            self.side = SideTab::Search;
+            self.switch_side(SideTab::Search);
             self.search.focus = true;
         }
         if ui.action(Command::QuickOpen) {
@@ -488,10 +523,10 @@ impl RepoTab {
             Agent,
         }
         let mut panes = vec![Pane::Side];
-        if self.show_center {
+        if self.center_visible() {
             panes.push(Pane::Center);
         }
-        if self.show_editor {
+        if self.editor_visible() {
             panes.push(Pane::Editor);
         }
         if self.show_agent {
@@ -602,12 +637,12 @@ impl RepoTab {
             ui.button(push).icon(IconName::Upload).small().ghost().disabled(busy).action(Command::Push);
             ui.button("Stash").icon(IconName::Archive).small().ghost().tooltip(t!("repo.toolbar.stash_tooltip")).action(Command::Stash);
             ui.button("").icon(IconName::Refresh).small().ghost().tooltip(t!("repo.toolbar.refresh")).action(Command::Refresh);
-            if !self.show_editor {
+            if !self.editor_visible() {
                 let b = ui.button("AI").icon(IconName::Sparkle).small().tooltip(t!("repo.toolbar.agent_tooltip"));
                 let b = if self.show_agent { b.outline() } else { b.ghost() };
                 b.action(Command::ToggleAgent);
             }
-            let tip = if self.show_editor { t!("repo.toolbar.hide_editor") } else { t!("repo.toolbar.show_editor") };
+            let tip = if self.editor_visible() { t!("repo.toolbar.hide_editor") } else { t!("repo.toolbar.show_editor") };
             ui.button("").icon(IconName::PanelRight).small().ghost().tooltip(tip).action(Command::ToggleEditor);
         });
         ui.separator();

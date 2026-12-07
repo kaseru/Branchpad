@@ -727,7 +727,11 @@ impl RepoTab {
             ui.button("Stash").icon(IconName::Archive).small().ghost().tooltip(t!("repo.toolbar.stash_tooltip")).action(Command::Stash);
             ui.button("").icon(IconName::Refresh).small().ghost().tooltip(t!("repo.toolbar.refresh")).action(Command::Refresh);
             if !self.editor_visible() {
-                let b = ui.button(if ai_wait { "AI ●" } else { "AI" }).icon(if ai_busy { IconName::Loader } else { IconName::Sparkle }).small().tooltip(if ai_wait { t!("agent.permission.waiting") } else { t!("repo.toolbar.agent_tooltip") });
+                // AI đang chạy: vòng xoay động cạnh nút (bản GPUI hiện vòng xoay trên thanh tab trình soạn).
+                if ai_busy {
+                    ui.spinner().size(14);
+                }
+                let b = ui.button(if ai_wait { "AI ●" } else { "AI" }).icon(IconName::Sparkle).small().tooltip(if ai_wait { t!("agent.permission.waiting") } else { t!("repo.toolbar.agent_tooltip") });
                 let b = if self.show_agent { b.outline() } else { b.ghost() };
                 b.action(Command::ToggleAgent);
             }
@@ -778,7 +782,7 @@ impl RepoTab {
     fn message_bar(&mut self, ui: &mut Ui<'_>) {
         let p = style::pal(ui);
         let (text, icon, color, closable) = if let Some(b) = &self.jobs.busy {
-            (b.clone(), IconName::Loader, p.muted, false)
+            (b.clone(), IconName::Refresh, p.muted, false)
         } else if let Some((m, k)) = &self.message {
             match k {
                 MsgKind::Error => (m.clone(), IconName::Warning, p.danger, true),

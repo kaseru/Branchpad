@@ -205,7 +205,11 @@ impl RepoTab {
                 }
             });
             ui.row().h(32).px(4).gap(2).items_center().children(|ui| {
-                let b = ui.button(if ai_wait { "AI ●" } else { "AI" }).icon(if ai_busy { IconName::Loader } else { IconName::Sparkle }).small().tooltip(if ai_wait { t!("agent.permission.waiting") } else { t!("repo.toolbar.agent_tooltip") });
+                // AI đang chạy: vòng xoay động cạnh nút (bản GPUI hiện vòng xoay trên thanh tab trình soạn).
+                if ai_busy {
+                    ui.spinner().size(14);
+                }
+                let b = ui.button(if ai_wait { "AI ●" } else { "AI" }).icon(IconName::Sparkle).small().tooltip(if ai_wait { t!("agent.permission.waiting") } else { t!("repo.toolbar.agent_tooltip") });
                 let b = if agent_on { b.outline() } else { b.ghost() };
                 b.action(crate::Command::ToggleAgent);
                 ui.button("").icon(IconName::PanelRight).small().ghost().tooltip(t!("editor.hide_tooltip")).action(crate::Command::ToggleEditor);

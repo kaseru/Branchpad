@@ -129,6 +129,11 @@ impl ChatApp {
 
     /// Tab phiên (bản GPUI: cao 32, nền thanh tab, tab rộng tối đa 180, viền phải).
     pub(crate) fn tabs(&mut self, ui: &mut Ui<'_>) {
+        // Vòng xoay chạy thật khi có phiên đang chạy (~30 khung / giây cho nhẹ).
+        let spin = icons::spin_angle();
+        if self.sessions.iter().any(Session::is_running) {
+            ui.request_repaint_after(std::time::Duration::from_millis(33));
+        }
         let c = self.chrome(ui);
         let mut select = None;
         let mut close = None;
@@ -157,7 +162,7 @@ impl ChatApp {
                         text_v(p, f, 28.0, h, &label, if active { c.fg } else { c.muted });
                         let sx = 28.0 + p.measure(f, &label) + 6.0;
                         if running {
-                            p.icon(IconName::Loader, Rect::new(sx, (h - 12.0) / 2.0, 12.0, 12.0), c.primary);
+                            icons::spinner(p, Rect::new(sx, (h - 12.0) / 2.0, 12.0, 12.0), spin, c.primary);
                         } else if failed {
                             icons::circle_mark(p, false, Rect::new(sx, (h - 12.0) / 2.0, 12.0, 12.0), c.danger);
                         }
@@ -256,7 +261,7 @@ impl ChatApp {
                 let running = s.is_running();
                 ui.row().px(8).py(1).gap(4).items_center().rounded_full().bg(color.alpha(0.14)).children(|ui| {
                     if running {
-                        ui.icon(IconName::Loader).size(12).text_color(color);
+                        ui.spinner().size(12);
                     }
                     ui.text(label).text_size(XS).font_weight(cpui::FontWeight::MEDIUM).text_color(color);
                 });
@@ -679,7 +684,7 @@ fn work_group(ui: &mut Ui<'_>, s: &Session, start: usize, end: usize, live: bool
             let fg = if hov { c.fg } else { c.muted };
             let ir = Rect::new(8.0, (h - 14.0) / 2.0, 14.0, 14.0);
             if live {
-                p.icon(IconName::Loader, ir, c.primary);
+                icons::spinner(p, ir, icons::spin_angle(), c.primary);
             } else {
                 icons::circle_mark(p, failed == 0, ir, if failed > 0 { c.danger } else { c.muted });
             }
@@ -716,7 +721,7 @@ fn work_group(ui: &mut Ui<'_>, s: &Session, start: usize, end: usize, live: bool
                                     ui.canvas(12, 12).paint(|p| {
                                         let r = Rect::new(0.0, 0.0, 12.0, 12.0);
                                         match st {
-                                            ToolState::Running => p.icon(IconName::Loader, r, c.primary),
+                                            ToolState::Running => icons::spinner(p, r, icons::spin_angle(), c.primary),
                                             ToolState::Ok => icons::circle_mark(p, true, r, c.success),
                                             ToolState::Failed => icons::circle_mark(p, false, r, c.danger),
                                         }

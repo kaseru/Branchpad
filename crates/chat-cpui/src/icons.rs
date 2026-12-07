@@ -44,6 +44,23 @@ pub fn agent(p: &mut Painter<'_>, kind: CliKind, r: Rect, color: Color) {
     draw_svg(p, svg, r, color);
 }
 
+/// Vòng xoay "đang chạy" vẽ tay trong canvas (tab phiên, tiêu đề nhóm bước): cung 3/4 vòng quay theo `angle`.
+pub fn spinner(p: &mut Painter<'_>, r: Rect, angle: f32, color: Color) {
+    let c = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+    let rad = r.w.min(r.h) / 2.0 - 1.0;
+    p.circle(c, rad, 1.5, color.alpha(0.25));
+    let mut path = Path::new();
+    path.arc(c, rad, angle, angle + std::f32::consts::PI * 1.4);
+    p.stroke_path(&path, StrokeStyle::new(1.8).cap(LineCap::Round), color);
+}
+
+/// Góc quay hiện tại của vòng xoay (một vòng / 0,9 giây).
+pub fn spin_angle() -> f32 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let t = START.get_or_init(std::time::Instant::now).elapsed().as_secs_f32();
+    (t / 0.9).fract() * std::f32::consts::TAU
+}
+
 /// Vòng tròn có dấu tích (`ok`) hoặc dấu X.
 pub fn circle_mark(p: &mut Painter<'_>, ok: bool, r: Rect, color: Color) {
     let svg = if ok {

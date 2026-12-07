@@ -22,7 +22,7 @@ use std::sync::mpsc::{self, Receiver};
 use branchpad_agent::{AgentRun, CliKind, RunOptions, Secret};
 use branchpad_core::agent_history::{self, SessionSummary};
 use branchpad_core::Settings;
-use cpui::{App, IconName, Ui};
+use cpui::{App, Ui};
 
 use session::{Item, Session};
 
@@ -549,7 +549,7 @@ impl ChatApp {
             }
             if running && !s.items.last().is_some_and(Item::is_work) {
                 ui.row().pl(38).gap(8).items_center().children(|ui| {
-                    ui.icon(IconName::Loader).size(12).text_color(c.primary);
+                    ui.spinner().size(12);
                     let waiting = s.items.iter().any(|i| matches!(i, Item::Permission { state: session::PermState::Pending, .. }));
                     let label = if s.stopping {
                         t!("agent.stopping")

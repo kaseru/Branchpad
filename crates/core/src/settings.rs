@@ -65,6 +65,11 @@ pub struct RepoState {
     /// Mã phiên AI trong lịch sử (theo thứ tự tab).
     pub agent_sessions: Vec<String>,
     pub agent_active: Option<String>,
+    /// Bề rộng cột trái / cột giữa / trình soạn và chiều cao lịch sử commit (px); 0 = mặc định.
+    pub left_w: f32,
+    pub center_w: f32,
+    pub editor_w: f32,
+    pub history_h: f32,
 }
 
 impl Default for Settings {

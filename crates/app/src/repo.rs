@@ -220,10 +220,10 @@ impl RepoTab {
             force_center: false,
             show_editor: !state.hide_editor,
             show_agent: state.show_agent,
-            left_w: 280.0,
-            center_w: 560.0,
-            editor_w: 560.0,
-            history_h: 420.0,
+            left_w: if state.left_w > 0.0 { state.left_w } else { 280.0 },
+            center_w: if state.center_w > 0.0 { state.center_w } else { 560.0 },
+            editor_w: if state.editor_w > 0.0 { state.editor_w } else { 560.0 },
+            history_h: if state.history_h > 0.0 { state.history_h } else { 420.0 },
             jobs: Jobs::new(waker),
             _watcher: watcher,
             fs,
@@ -719,15 +719,21 @@ impl RepoTab {
             }
             let max = (avail - rest.iter().map(|p| min_w(*p)).sum::<f32>()).max(min_w(first));
             let min = min_w(first).min(max);
-            let mut w = match first {
+            let shown = match first {
                 Pane::Side => tab.left_w,
                 Pane::Center => tab.center_w,
                 _ => tab.editor_w,
             }
             .clamp(min, max);
+            let mut w = shown;
             let left = avail - w;
             let second = ui.resizable(&mut w).min(min).max(max).first(|ui| draw(tab, ui, first));
             second.second(|ui| split(tab, ui, rest, left));
+            // Chỉ ghi lại khi người dùng kéo: cửa sổ còn nhỏ lúc mới mở (chưa phóng to) thì bề rộng bị kẹp
+            // tạm thời, ghi đè luôn thì bề rộng đã lưu mất sau mỗi lần mở lại app.
+            if (w - shown).abs() < 0.5 {
+                return;
+            }
             match first {
                 Pane::Side => tab.left_w = w,
                 Pane::Center => tab.center_w = w,
@@ -883,6 +889,10 @@ impl RepoTab {
             .into(),
             agent_sessions,
             agent_active,
+            left_w: self.left_w,
+            center_w: self.center_w,
+            editor_w: self.editor_w,
+            history_h: self.history_h,
         }
     }
 

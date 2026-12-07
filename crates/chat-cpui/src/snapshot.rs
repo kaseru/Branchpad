@@ -8,9 +8,14 @@ use cpui::{App, Context, Offscreen, Theme};
 
 /// `busy(app)` còn đúng thì vẽ tiếp (chờ AI chạy xong, tối đa 3 phút).
 pub fn render<A: App>(app: &mut A, width: f32, height: f32, dark: bool, out: &Path, busy: impl Fn(&A) -> bool) -> Result<(), String> {
+    render_with(app, width, height, if dark { Theme::dark() } else { Theme::light() }, out, busy)
+}
+
+/// Như [`render`] với theme cho trước (app có theme riêng).
+pub fn render_with<A: App>(app: &mut A, width: f32, height: f32, theme: Theme, out: &Path, busy: impl Fn(&A) -> bool) -> Result<(), String> {
     let scale = std::env::var("BRANCHPAD_SNAPSHOT_SCALE").ok().and_then(|v| v.parse().ok()).unwrap_or(2.0);
     let mut target = Offscreen::new(width, height, scale).map_err(|e| e.to_string())?;
-    let mut ctx = Context::new(if dark { Theme::dark() } else { Theme::light() });
+    let mut ctx = Context::new(theme);
     // Vài khung hình: lần đầu đo bố cục, các lần sau cuộn tới cuối (stick_to_end) và nhận việc chạy nền.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
     let mut frames = 0;

@@ -132,3 +132,17 @@ crate app GPUI, `vendor/gpui`, `vendor/gpui-component`, bản thử `crates/chat
 - GĐ5a: xem file chữ đơn cách có số dòng, Sửa / Lưu (Cmd+S) / Đóng (Cmd+W, hỏi khi chưa lưu), tự tải lại khi file
   đổi trên đĩa.
 - Đo nhanh (repo Branchpad + một repo nhỏ, máy 1×): bộ nhớ thực 26,6 MB, file chạy 4,8 MB.
+- Giao diện giống bản GPUI (đặc tả rút từ code GPUI): bảng màu 7 theme theo cài đặt `theme`, cỡ chữ / dòng 25 px /
+  bo góc như bản GPUI, thanh tab repo 38 px liền thanh tiêu đề, cột trái có tên repo + danh sách điều hướng dọc
+  (Changes · All Commits · Files · Search), Changes chia hai nửa, icon có màu theo loại file, thanh công cụ trong cột
+  giữa (nhánh dạng viên), thanh thông báo dưới cột giữa thay toast, lịch sử có hàng tiêu đề cột / chấm rỗng / nhãn
+  ref theo màu làn / avatar / ô mã, diff cột số dòng 88 px, thanh tab trình soạn 32 px + thanh trạng thái.
+- GĐ6, phần lớn: menu chuột phải cho commit (checkout, tạo nhánh / tag, cherry-pick, revert, reset soft / mixed /
+  hard, copy hash, menu theo ref), nhánh local / remote, tag, stash, worktree, file ở Files và Changes; tạo / đổi tên /
+  xoá nhánh, theo dõi nhánh remote, xoá nhánh remote, tag (có chú thích), push tag, stash / apply / pop / drop,
+  merge, rebase, push --force-with-lease, banner merge / rebase / cherry-pick / revert có Continue / Skip / Cancel,
+  Cmd+P, tab Search (Aa / ab / .*), lịch sử file, blame, xem stash, bỏ đoạn (discard hunk), tạo / đổi tên / xoá
+  file và thư mục, mở worktree thành tab, Cmd+B / Cmd+Alt+S / Cmd+N / Cmd+Shift+F.
+  Chưa có: rebase tương tác, xử lý xung đột theo khối, so sánh hai file, tạo patch, màn Cài đặt, chọn nhiều file,
+  chấm báo AI xong trên tab repo, hỏi lại trước khi bỏ đoạn.
+- Chưa làm: GĐ5b (bộ soạn thật có tô màu), GĐ7, GĐ8.

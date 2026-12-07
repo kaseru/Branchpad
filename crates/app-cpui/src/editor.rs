@@ -3,7 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
-use cpui::{Font, IconName, Sizing, Ui};
+use cpui::{Font, IconName, Rect, Sizing, Ui};
+
+use crate::style;
+use crate::widgets::{fit, font, font_xs, icon_v, text_v};
 
 use crate::repo::RepoTab;
 use crate::t;
@@ -22,7 +25,7 @@ pub struct FileTab {
 }
 
 impl FileTab {
-    fn dirty(&self) -> bool {
+    pub fn dirty(&self) -> bool {
         self.text != self.saved
     }
 
@@ -30,7 +33,7 @@ impl FileTab {
         self.lines = self.text.split('\n').map(|l| l.replace('\t', "    ")).collect();
     }
 
-    fn name(&self) -> String {
+    pub fn name(&self) -> String {
         self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
     }
 }
@@ -121,43 +124,71 @@ impl Editor {
 
 impl RepoTab {
     pub fn editor_pane(&mut self, ui: &mut Ui<'_>) {
+        let p = style::pal(ui);
+        let agent_on = self.show_agent_flag();
         let ed = &mut self.editor;
         for e in ed.errors.drain(..) {
-            self.notes.push((e, true));
-        }
-        if ed.tabs.is_empty() {
-            ui.column().fill().items_center().justify_center().gap(4).children(|ui| {
-                ui.text(t!("editor.empty.open_hint")).muted();
-            });
-            return;
+            self.message = Some((e, crate::repo::MsgKind::Error));
         }
         let mut select = None;
         let mut close = None;
-        ui.row().w_fill().px(6).py(4).gap(2).items_center().children(|ui| {
-            ui.scroll().flex_row().w_fill().gap(2).children(|ui| {
+        // Thanh tab (bản GPUI `editor.rs:1211`): cao 32, nền thanh tab, mỗi tab viền phải, tab chọn nổi nền.
+        ui.row().w_fill().h(32).items_center().bg(p.tab_bar).children(|ui| {
+            ui.scroll().flex_row().w_fill().h(32).children(|ui| {
                 for (i, tab) in ed.tabs.iter().enumerate() {
-                    ui.key(&tab.path, |ui| {
-                        ui.row().gap(0).items_center().children(|ui| {
-                            let title = if tab.dirty() { format!("● {}", tab.name()) } else { tab.name() };
-                            let b = ui.button(title).small().tooltip(tab.path.display());
-                            let b = if i == ed.active { b.outline() } else { b.ghost() };
-                            if b.clicked() {
-                                select = Some(i);
+                    let active = i == ed.active;
+                    let name = tab.name();
+                    let dirty = tab.dirty();
+                    let w = 12.0 + 16.0 + 8.0 + name.chars().count() as f32 * 7.6 + 8.0 + 14.0 + 12.0;
+                    let r = ui.key(&tab.path, |ui| {
+                        ui.canvas(w.min(260.0), 32).paint(|pt| {
+                            let (w, h) = pt.size();
+                            if active {
+                                pt.rect(Rect::new(0.0, 0.0, w, h), p.tab_active);
                             }
-                            if ui.button("").icon(IconName::Close).small().ghost().tooltip(t!("actions.file.close_tab")).clicked() {
-                                close = Some(i);
-                            }
-                        });
+                            pt.rect(Rect::new(w - 1.0, 0.0, 1.0, h), p.border);
+                            let (ic, c) = style::file_icon(&name);
+                            icon_v(pt, ic, 12.0, h, 16.0, c);
+                            let fg = if active { p.fg } else { p.muted };
+                            let label = fit(pt, font(), &name, w - 66.0);
+                            text_v(pt, font(), 36.0, h, &label, fg);
+                            text_v(pt, font_xs(), w - 24.0, h, if dirty { "●" } else { "×" }, p.muted);
+                        })
                     });
+                    let x = ui.input().pointer.map_or(-1.0, |(px, _)| px - r.rect().x);
+                    if r.clicked() {
+                        if x > r.rect().w - 28.0 {
+                            close = Some(i);
+                        } else {
+                            select = Some(i);
+                        }
+                    }
+                    if r.middle_clicked() {
+                        close = Some(i);
+                    }
                 }
             });
+            ui.row().h(32).px(4).gap(2).items_center().children(|ui| {
+                let b = ui.button("AI").icon(IconName::Sparkle).small().tooltip(t!("repo.toolbar.agent_tooltip"));
+                let b = if agent_on { b.outline() } else { b.ghost() };
+                b.action(crate::Command::ToggleAgent);
+                ui.button("").icon(IconName::PanelRight).small().ghost().tooltip(t!("editor.hide_tooltip")).action(crate::Command::ToggleEditor);
+            });
         });
+        ui.separator();
         if let Some(i) = select {
             ed.active = i;
         }
         if let Some(i) = close {
             ed.active = i;
             ed.close_active();
+        }
+        if ed.tabs.is_empty() {
+            ui.column().fill().items_center().justify_center().gap(6).children(|ui| {
+                ui.text(t!("editor.empty.open_hint")).muted().text_size(style::SM);
+                ui.text(t!("editor.empty.quick_open_hint")).muted().text_size(style::XS);
+            });
+            return;
         }
         let mut save = false;
         let rows = ((ui.window_size().1 - 160.0) / 20.0).max(8.0) as u32;
@@ -194,9 +225,17 @@ impl RepoTab {
                 });
             }
         }
+        if let Some(tab) = ed.tabs.get(ed.active) {
+            ui.separator();
+            let lang = tab.path.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_else(|| "Plain Text".into());
+            ui.row().w_fill().h(22).px(12).items_center().children(|ui| {
+                ui.spacer();
+                ui.text(format_args!("{} lines · {} · UTF-8", tab.lines.len(), lang)).text_size(style::XS).muted();
+            });
+        }
         if save {
             if let Err(e) = ed.save_active() {
-                self.notes.push((e, true));
+                self.message = Some((e, crate::repo::MsgKind::Error));
             }
         }
         if let Some((i, opened)) = ed.closing {

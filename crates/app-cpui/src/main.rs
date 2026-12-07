@@ -11,8 +11,12 @@ mod detail;
 mod editor;
 mod history;
 mod jobs;
+mod ops;
 mod repo;
+mod search;
 mod sidebar;
+mod style;
+mod widgets;
 mod workspace;
 
 use std::path::PathBuf;
@@ -40,6 +44,11 @@ cpui::actions! {
         FilesTab = "files_tab",
         ChangesTab = "changes_tab",
         GitTab = "git_tab",
+        FindInFiles = "find_in_files",
+        QuickOpen = "quick_open",
+        NewBranch = "new_branch",
+        Stash = "stash",
+        NewFile = "new_file",
     }
 }
 
@@ -64,26 +73,42 @@ fn keymap() -> Keymap {
         .bind("mod-1", Command::FilesTab)
         .bind("mod-2", Command::ChangesTab)
         .bind("mod-3", Command::GitTab)
+        .bind("mod-shift-f", Command::FindInFiles)
+        .bind("mod-p", Command::QuickOpen)
+        .bind("mod-b", Command::NewBranch)
+        .bind("mod-alt-s", Command::Stash)
+        .bind("mod-n", Command::NewFile)
 }
 
 fn main() -> Result<(), cpui::Error> {
     // `--snapshot out.png [--dark]`: vẽ cửa sổ 1440×900 không cần màn hình rồi ghi PNG (soát giao diện).
     let mut args = std::env::args_os().skip(1);
-    let (mut paths, mut snap, mut dark) = (Vec::new(), None, false);
+    let (mut paths, mut snap, mut dark_snap) = (Vec::new(), None, false);
     while let Some(a) = args.next() {
         match a.to_str() {
             Some("--snapshot") => snap = args.next().map(PathBuf::from),
-            Some("--dark") => dark = true,
+            Some("--dark") => dark_snap = true,
             _ => paths.push(PathBuf::from(a)),
         }
     }
-    let mut app = workspace::Workspace::new(paths);
+    let settings = branchpad_core::Settings::load();
+    // Theme như bản GPUI: theme chọn trong Cài đặt, "system" theo sáng / tối của macOS.
+    let (light, dark) = style::init(&settings.theme);
+    let font = settings.ui_font_size;
+    let (light, dark) = (style::theme(&light, font), style::theme(&dark, font));
+    let mut app = workspace::Workspace::new(settings, paths);
     if let Some(out) = snap {
-        return branchpad_chat::snapshot::render(&mut app, 1440.0, 900.0, dark, &out, |_| false).map_err(|e| {
+        let theme = if dark_snap { dark } else { light };
+        return branchpad_chat::snapshot::render_with(&mut app, 1440.0, 900.0, theme, &out, |_| false).map_err(|e| {
             eprintln!("branchpad-cpui: {e}");
             std::process::exit(1)
         });
     }
-    let options = Options::new("Branchpad").size(1440, 900).min_size(900, 560).keymap(keymap());
+    let options = Options::new("Branchpad")
+        .size(1440, 900)
+        .min_size(900, 560)
+        .integrated_title_bar(true)
+        .themes(light, dark)
+        .keymap(keymap());
     cpui::run(options, app)
 }

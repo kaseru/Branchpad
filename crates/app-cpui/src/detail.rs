@@ -1,10 +1,13 @@
-//! Cột giữa, phần dưới: thông tin commit + file + diff, hoặc diff file đang làm (stage theo đoạn).
+//! Cột giữa, phần dưới (bản GPUI `repo_view/detail.rs`): thông tin commit + file + diff, diff file đang làm (stage /
+//! bỏ theo đoạn), stash, lịch sử một file, blame.
 
-use branchpad_core::git::{ChangedFile, CommitDetail, FileDiff, LineKind, Repo, WorkingSide};
+use branchpad_core::git::{BlameLine, ChangedFile, Commit, CommitDetail, FileDiff, LineKind, LogQuery, Repo, WorkingSide};
 use cpui::{Font, IconName, Rect, Sizing, Ui};
 
-use crate::repo::RepoTab;
-use crate::sidebar::{mark_color, split_path};
+use crate::repo::{Confirm, RepoTab};
+use crate::sidebar::split_path;
+use crate::style::{self, file_icon, status_color, Pal, ROW_H, SM, XS};
+use crate::widgets::{fit, font, font_xs, icon_v, mono_xs, row, row_colors, text_v};
 use crate::t;
 
 /// Một dòng của khung diff (mọi dòng cao bằng nhau, chỉ dựng dòng đang thấy).
@@ -41,6 +44,9 @@ pub enum Detail {
     None,
     Working { path: String, side: WorkingSide, diffs: Vec<FileDiff>, rows: Vec<Row> },
     Commit { info: CommitDetail, files: Vec<ChangedFile>, selected: Option<String>, diffs: Vec<FileDiff>, rows: Vec<Row> },
+    Stash { name: String, files: Vec<ChangedFile>, selected: Option<String>, rows: Vec<Row> },
+    FileHistory { path: String, commits: Vec<Commit> },
+    Blame { path: String, lines: Vec<BlameLine> },
     Error(String),
 }
 
@@ -61,27 +67,54 @@ impl Detail {
             Err(e) => return Detail::Error(e.to_string()),
         };
         let files = repo.commit_files(id, info.parents.first().map(String::as_str)).unwrap_or_default();
+        let first = files.first().map(|f| f.path.clone());
         let mut d = Detail::Commit { info, files, selected: None, diffs: Vec::new(), rows: Vec::new() };
-        // Chọn sẵn file đầu tiên.
-        let first = match &d {
-            Detail::Commit { files, .. } => files.first().map(|f| f.path.clone()),
-            _ => None,
-        };
         if let Some(p) = first {
-            d.select_commit_file(repo, p);
+            d.select_file(repo, p);
         }
         d
     }
 
-    fn select_commit_file(&mut self, repo: &Repo, path: String) {
-        if let Detail::Commit { info, selected, diffs, rows, .. } = self {
-            *diffs = repo.commit_diff(&info.id, info.parents.first().map(String::as_str), &path).unwrap_or_default();
-            *rows = flatten(diffs);
-            *selected = Some(path);
+    pub fn stash(repo: &Repo, name: String) -> Self {
+        let files = repo.stash_files(&name).unwrap_or_default();
+        let first = files.first().map(|f| f.path.clone());
+        let mut d = Detail::Stash { name, files, selected: None, rows: Vec::new() };
+        if let Some(p) = first {
+            d.select_file(repo, p);
+        }
+        d
+    }
+
+    pub fn file_history(repo: &Repo, path: String) -> Self {
+        let q = LogQuery { skip: 0, limit: 500, path: Some(path.clone()), ..Default::default() };
+        match repo.log(&q) {
+            Ok(commits) => Detail::FileHistory { path, commits },
+            Err(e) => Detail::Error(e.to_string()),
         }
     }
 
-    /// File đang làm đang xem (để tô dòng đang chọn ở tab Thay đổi).
+    pub fn blame(repo: &Repo, path: String) -> Self {
+        match repo.blame(&path, None) {
+            Ok(lines) => Detail::Blame { path, lines },
+            Err(e) => Detail::Error(e.to_string()),
+        }
+    }
+
+    fn select_file(&mut self, repo: &Repo, path: String) {
+        match self {
+            Detail::Commit { info, selected, diffs, rows, .. } => {
+                *diffs = repo.commit_diff(&info.id, info.parents.first().map(String::as_str), &path).unwrap_or_default();
+                *rows = flatten(diffs);
+                *selected = Some(path);
+            }
+            Detail::Stash { name, selected, rows, .. } => {
+                *rows = flatten(&repo.stash_diff(name, &path).unwrap_or_default());
+                *selected = Some(path);
+            }
+            _ => {}
+        }
+    }
+
     pub fn working_key(&self) -> Option<(String, WorkingSide)> {
         match self {
             Detail::Working { path, side, .. } => Some((path.clone(), *side)),
@@ -89,7 +122,6 @@ impl Detail {
         }
     }
 
-    /// Đọc lại diff file đang làm sau khi file / index đổi.
     pub fn refresh_working(&mut self, repo: &Repo) {
         if let Some((path, side)) = self.working_key() {
             *self = Detail::working(repo, path, side);
@@ -97,137 +129,296 @@ impl Detail {
     }
 }
 
+/// Việc chọn trong khung chi tiết.
+enum Act {
+    SelectFile(String),
+    Hunk(usize, usize, bool),
+    OpenFile(String),
+    Stage(String),
+    Unstage(String),
+    Discard(String, bool),
+    History(String),
+    Blame(String),
+    Stash(&'static str, String),
+    Commit(String),
+}
+
 impl RepoTab {
     pub fn detail_view(&mut self, ui: &mut Ui<'_>) {
-        let mut select_file = None;
-        let mut hunk_action = None;
-        let theme = ui.theme();
-        match &mut self.detail {
+        let p = style::pal(ui);
+        let mut acts: Vec<Act> = Vec::new();
+        let now = branchpad_core::now_unix();
+        match &self.detail {
             Detail::None => {
                 ui.column().fill().items_center().justify_center().children(|ui| {
-                    ui.text(t!("detail.empty.select")).muted();
+                    ui.text(t!("detail.empty.select")).muted().text_size(SM);
                 });
             }
             Detail::Error(e) => {
                 ui.column().fill().p(16).children(|ui| {
-                    ui.alert(e.as_str()).danger();
+                    ui.text(e.as_str()).text_color(p.danger).text_size(SM).selectable();
                 });
             }
             Detail::Working { path, side, rows, .. } => {
-                let side_label = match side {
+                let side = *side;
+                let label = match side {
                     WorkingSide::Unstaged => t!("detail.side.unstaged"),
                     WorkingSide::Staged => t!("detail.side.staged"),
                     WorkingSide::Untracked => t!("detail.side.untracked"),
                 };
-                ui.row().w_fill().px(12).py(6).gap(8).items_center().children(|ui| {
-                    ui.icon(IconName::File).size(14);
-                    ui.text(path.as_str()).font_bold().truncate();
-                    ui.badge(side_label);
+                ui.row().w_fill().h(34).px(8).gap(6).items_center().children(|ui| {
+                    let (ic, c) = file_icon(split_path(path).0);
+                    ui.icon(ic).size(16).text_color(c);
+                    ui.text(path.as_str()).text_size(SM).font_bold().truncate();
+                    ui.text(label).text_size(XS).muted();
+                    ui.spacer();
+                    if side == WorkingSide::Staged {
+                        if ui.button(t!("detail.file.unstage")).small().ghost().clicked() {
+                            acts.push(Act::Unstage(path.clone()));
+                        }
+                    } else {
+                        if ui.button(t!("sidebar.tip.stage")).small().ghost().clicked() {
+                            acts.push(Act::Stage(path.clone()));
+                        }
+                        if ui.button(t!("detail.file.discard")).small().ghost().clicked() {
+                            acts.push(Act::Discard(path.clone(), side == WorkingSide::Untracked));
+                        }
+                    }
+                    if ui.button(t!("detail.file.open")).small().ghost().clicked() {
+                        acts.push(Act::OpenFile(path.clone()));
+                    }
+                    if side != WorkingSide::Untracked {
+                        if ui.button(t!("detail.file.history")).small().ghost().clicked() {
+                            acts.push(Act::History(path.clone()));
+                        }
+                        if ui.button(t!("sidebar.file_menu.blame")).small().ghost().clicked() {
+                            acts.push(Act::Blame(path.clone()));
+                        }
+                    }
                 });
                 ui.separator();
-                let side = *side;
-                diff_list(ui, rows, &theme, |file, hunk| {
-                    if side != WorkingSide::Untracked {
-                        hunk_action = Some((file, hunk, side));
-                    }
-                }, side);
+                diff_list(ui, &p, rows, side, &mut acts);
             }
             Detail::Commit { info, files, selected, rows, .. } => {
-                ui.column().w_fill().px(12).py(8).gap(4).children(|ui| {
-                    let summary = info.message.lines().next().unwrap_or_default();
-                    ui.text(summary).font_bold().selectable();
-                    let when = crate::i18n::relative_time(info.author_time, branchpad_core::now_unix());
-                    ui.text(format_args!("{} <{}> · {} · {}", info.author, info.email, when, &info.id[..info.id.len().min(10)])).muted().text_sm().selectable();
-                    let body = info.message.lines().skip(1).collect::<Vec<_>>().join("\n");
-                    if !body.trim().is_empty() {
-                        ui.text(body.trim()).text_sm().selectable();
+                ui.scroll().w_fill().max_h(160).p(8).gap(6).children(|ui| {
+                    let when = crate::i18n::relative_time(info.author_time, now);
+                    let merge = if info.parents.len() > 1 { " (merge)" } else { "" };
+                    ui.rich_text::<()>(|t| {
+                        t.code(&info.id);
+                        t.text(format_args!("  {} <{}> · {when}{merge}", info.author, info.email));
+                    })
+                    .text_size(XS)
+                    .muted()
+                    .selectable();
+                    ui.column().w_fill().p(8).rounded_md().bg(p.card.alpha(0.6)).children(|ui| {
+                        ui.text(info.message.trim_end()).text_size(SM).selectable();
+                    });
+                });
+                ui.separator();
+                files_and_diff(ui, &p, files, selected, rows, &mut acts);
+            }
+            Detail::Stash { name, files, selected, rows } => {
+                ui.row().w_fill().h(34).px(8).gap(6).items_center().children(|ui| {
+                    ui.icon(IconName::Archive).size(16);
+                    ui.text(name.as_str()).text_size(SM).font_bold();
+                    ui.spacer();
+                    if ui.button(t!("detail.stash.apply")).small().ghost().clicked() {
+                        acts.push(Act::Stash("stash_apply", name.clone()));
+                    }
+                    if ui.button("Pop").small().ghost().clicked() {
+                        acts.push(Act::Stash("stash_pop", name.clone()));
+                    }
+                    if ui.button(t!("detail.stash.drop")).small().ghost().clicked() {
+                        acts.push(Act::Stash("stash_drop", name.clone()));
                     }
                 });
                 ui.separator();
-                let mut cur = selected.clone();
-                ui.scroll().w_fill().max_h(150).px(8).py(4).gap(1).children(|ui| {
-                    for f in files.iter() {
-                        let (name, dir) = split_path(&f.path);
-                        ui.row().w_fill().gap(4).items_center().children(|ui| {
-                            ui.text(f.status).mono().text_sm().text_color(mark_color(f.status, &theme)).w(14);
-                            let label = if dir.is_empty() { name.to_string() } else { format!("{name}  {dir}") };
-                            ui.sidebar_item(&mut cur, Some(f.path.clone()), label).tooltip(&f.path);
-                        });
+                files_and_diff(ui, &p, files, selected, rows, &mut acts);
+            }
+            Detail::FileHistory { path, commits } => {
+                ui.row().w_fill().h(34).px(8).items_center().children(|ui| {
+                    ui.text(t!("detail.history.title", path = path, n = commits.len())).text_size(SM).font_bold().truncate();
+                });
+                ui.separator();
+                ui.list(commits.len()).row_height(ROW_H).fill().show(|ui, i| {
+                    let c = &commits[i];
+                    let when = crate::i18n::relative_time(c.time, now);
+                    let r = row(ui, ("fh", &c.id), ROW_H, false, &p, |pt, _| {
+                        let (w, h) = pt.size();
+                        text_v(pt, mono_xs(), 8.0, h, c.short_id(), p.muted);
+                        let s = fit(pt, font(), &c.summary, w - 72.0 - 250.0);
+                        text_v(pt, font(), 72.0, h, &s, p.fg);
+                        let a = fit(pt, font_xs(), &c.author, 140.0);
+                        text_v(pt, font_xs(), w - 250.0, h, &a, p.muted);
+                        text_v(pt, font_xs(), w - 100.0, h, &when, p.muted);
+                    });
+                    if r.clicked() {
+                        acts.push(Act::Commit(c.id.clone()));
                     }
                 });
-                if cur != *selected {
-                    select_file = cur;
-                }
+            }
+            Detail::Blame { path, lines } => {
+                ui.row().w_fill().h(34).px(8).items_center().children(|ui| {
+                    ui.text(format_args!("Blame: {path}")).text_size(SM).font_bold().truncate();
+                });
                 ui.separator();
-                diff_list(ui, rows, &theme, |_, _| {}, WorkingSide::Untracked);
+                let mono = Font::mono(XS);
+                ui.list(lines.len()).row_height(20).fill().show(|ui, i| {
+                    let l = &lines[i];
+                    let first = i == 0 || lines[i - 1].commit != l.commit;
+                    let r = ui.canvas(Sizing::FILL, 20).paint(|pt| {
+                        let (w, h) = pt.size();
+                        if first {
+                            pt.rect(Rect::new(0.0, 0.0, w, 1.0), p.border.alpha(0.5));
+                            let when = crate::i18n::relative_time(l.time, now);
+                            let info = format!("{} {} · {}", &l.commit[..l.commit.len().min(7)], l.author, when);
+                            let s = fit(pt, mono, &info, 290.0);
+                            text_v(pt, mono, 6.0, h, &s, p.muted);
+                        }
+                        let n = l.line_no.to_string();
+                        let nw = pt.measure(mono, &n);
+                        text_v(pt, mono, 300.0 + 40.0 - nw, h, &n, p.muted);
+                        text_v(pt, mono, 352.0, h, &l.text.replace('\t', "    "), p.fg);
+                    });
+                    if r.clicked() {
+                        acts.push(Act::Commit(l.commit.clone()));
+                    }
+                });
             }
         }
-        if let Some(p) = select_file {
-            self.detail.select_commit_file(&self.repo, p);
-        }
-        if let Some((file, hunk, side)) = hunk_action {
-            if let Detail::Working { diffs, .. } = &self.detail {
-                let r = match side {
-                    WorkingSide::Staged => self.repo.unstage_hunk(&diffs[file], hunk),
-                    _ => self.repo.stage_hunk(&diffs[file], hunk),
-                };
-                if let Err(e) = r {
-                    self.notes.push((e.to_string(), true));
+        for a in acts {
+            match a {
+                Act::SelectFile(path) => self.detail.select_file(&self.repo, path),
+                Act::Hunk(file, hunk, discard) => {
+                    if let Detail::Working { diffs, side, .. } = &self.detail {
+                        let d = &diffs[file];
+                        let r = match (side, discard) {
+                            (_, true) => self.repo.discard_hunk(d, hunk),
+                            (WorkingSide::Staged, _) => self.repo.unstage_hunk(d, hunk),
+                            _ => self.repo.stage_hunk(d, hunk),
+                        };
+                        if let Err(e) = r {
+                            self.note(e.to_string(), true);
+                        }
+                        self.after_index_change();
+                    }
                 }
-                self.after_index_change();
+                Act::OpenFile(path) => {
+                    let abs = self.repo.workdir().join(path);
+                    self.open_in_editor(&abs);
+                }
+                Act::Stage(p) => self.stage(vec![p]),
+                Act::Unstage(p) => self.unstage(vec![p]),
+                Act::Discard(p, u) => self.confirm = Some((Confirm::Discard(p, u), false)),
+                Act::History(p) => self.detail = Detail::file_history(&self.repo, p),
+                Act::Blame(p) => self.detail = Detail::blame(&self.repo, p),
+                Act::Stash(k, n) => {
+                    if k != "stash_apply" {
+                        self.detail = Detail::None;
+                    }
+                    self.ref_action(k, n);
+                }
+                Act::Commit(id) => {
+                    self.history.selected = Some(id.clone());
+                    self.detail = Detail::commit(&self.repo, &id);
+                }
             }
         }
     }
 }
 
-const ROW_H: f32 = 22.0;
+/// Danh sách file (280 px, viền phải) cạnh khung diff.
+fn files_and_diff(ui: &mut Ui<'_>, p: &Pal, files: &[ChangedFile], selected: &Option<String>, rows: &[Row], acts: &mut Vec<Act>) {
+    ui.row().w_fill().h_fill().children(|ui| {
+        ui.column().w(280).h_fill().children(|ui| {
+            ui.list(files.len()).row_height(ROW_H).fill().show(|ui, i| {
+                let f = &files[i];
+                let sel = selected.as_deref() == Some(f.path.as_str());
+                let (name, dir) = split_path(&f.path);
+                let r = row(ui, ("df", &f.path), ROW_H, sel, p, |pt, _| {
+                    let (w, h) = pt.size();
+                    let (fg, muted) = row_colors(p, sel);
+                    text_v(pt, font_xs().bold(), 8.0, h, &f.status.to_string(), status_color(f.status, p));
+                    let (ic, c) = file_icon(name);
+                    icon_v(pt, ic, 22.0, h, 16.0, c);
+                    let nm = fit(pt, font(), name, w - 50.0);
+                    text_v(pt, font(), 44.0, h, &nm, fg);
+                    let nx = 44.0 + pt.measure(font(), &nm) + 6.0;
+                    let d = fit(pt, font_xs(), dir, w - nx - 4.0);
+                    text_v(pt, font_xs(), nx, h, &d, muted);
+                });
+                if r.clicked() && !sel {
+                    acts.push(Act::SelectFile(f.path.clone()));
+                }
+                if r.double_clicked() {
+                    acts.push(Act::OpenFile(f.path.clone()));
+                }
+            });
+        });
+        ui.column().w(1).h_fill().bg(p.border).children(|_| {});
+        ui.column().h_fill().w_fill().children(|ui| {
+            diff_list(ui, p, rows, WorkingSide::Untracked, acts);
+        });
+    });
+}
 
-/// Danh sách dòng diff: số dòng cũ / mới, nền xanh / đỏ cho dòng thêm / xoá. Đầu mỗi đoạn có nút
-/// stage / bỏ stage (chỉ diff file đang làm, `side` khác `Untracked`).
-fn diff_list(ui: &mut Ui<'_>, rows: &[Row], theme: &cpui::Theme, mut on_hunk: impl FnMut(usize, usize), side: WorkingSide) {
-    let add_bg = theme.success.alpha(0.14);
-    let del_bg = theme.danger.alpha(0.14);
-    let font = Font::mono(12.5);
+/// Khung diff (bản GPUI): cột số dòng 88 px (hai cột 44), dấu 16 px, nền xanh / đỏ 0.14, cột số 0.24; đầu
+/// đoạn nền info 0.08 có nút Stage / Discard / Unstage hunk (chỉ diff file đang làm).
+fn diff_list(ui: &mut Ui<'_>, p: &Pal, rows: &[Row], side: WorkingSide, acts: &mut Vec<Act>) {
+    let mono = Font::mono(13.0);
+    let sign_f = Font::mono(13.0).bold();
     ui.list(rows.len()).row_height(ROW_H).fill().show(|ui, i| match &rows[i] {
-        Row::File(p) => {
-            ui.row().w_fill().h(ROW_H).px(8).items_center().bg_muted().children(|ui| {
-                ui.text(p).font_bold().text_sm();
+        Row::File(path) => {
+            ui.row().w_fill().h(ROW_H).px(12).items_center().bg(p.card.alpha(0.6)).children(|ui| {
+                ui.text(path).text_size(SM).font_bold().truncate();
             });
         }
         Row::Note(n) => {
             ui.row().w_fill().h(ROW_H).px(12).items_center().children(|ui| {
-                ui.text(n).muted().text_sm();
+                ui.text(n).muted().text_size(SM);
             });
         }
         Row::Hunk { file, hunk, header } => {
-            ui.row().w_fill().h(ROW_H).px(8).gap(8).items_center().children(|ui| {
-                ui.text(header).mono().text_sm().muted().truncate().w_fill();
-                if side != WorkingSide::Untracked {
-                    let label = if side == WorkingSide::Staged { t!("detail.hunk.unstage") } else { t!("detail.hunk.stage") };
-                    if ui.button(label).small().link().clicked() {
-                        on_hunk(*file, *hunk);
+            ui.row().w_fill().h(ROW_H).px(12).gap(4).items_center().bg(p.info.alpha(0.08)).children(|ui| {
+                ui.text(header).text_size(XS).muted().truncate().w_fill();
+                match side {
+                    WorkingSide::Unstaged => {
+                        if ui.button(t!("detail.hunk.stage")).small().ghost().clicked() {
+                            acts.push(Act::Hunk(*file, *hunk, false));
+                        }
+                        if ui.button(t!("detail.hunk.discard")).small().ghost().clicked() {
+                            acts.push(Act::Hunk(*file, *hunk, true));
+                        }
                     }
+                    WorkingSide::Staged => {
+                        if ui.button(t!("detail.hunk.unstage")).small().ghost().clicked() {
+                            acts.push(Act::Hunk(*file, *hunk, false));
+                        }
+                    }
+                    WorkingSide::Untracked => {}
                 }
             });
         }
         Row::Line { kind, old, new, text } => {
-            ui.canvas(Sizing::FILL, ROW_H).paint(|p| {
-                let (w, h) = p.size();
-                let (bg, sign) = match kind {
-                    LineKind::Added => (Some(add_bg), "+"),
-                    LineKind::Removed => (Some(del_bg), "-"),
-                    _ => (None, " "),
+            ui.canvas(Sizing::FILL, ROW_H).paint(|pt| {
+                let (w, h) = pt.size();
+                let (bg, gut, sign, sc) = match kind {
+                    LineKind::Added => (Some(p.success.alpha(0.14)), Some(p.success.alpha(0.24)), "+", p.success),
+                    LineKind::Removed => (Some(p.danger.alpha(0.14)), Some(p.danger.alpha(0.24)), "−", p.danger),
+                    _ => (None, None, " ", p.muted),
                 };
                 if let Some(bg) = bg {
-                    p.rect(Rect::new(0.0, 0.0, w, h), bg);
+                    pt.rect(Rect::new(0.0, 0.0, w, h), bg);
                 }
-                let muted = p.theme().muted_foreground;
-                let fg = p.theme().foreground;
+                if let Some(g) = gut {
+                    pt.rect(Rect::new(0.0, 0.0, 88.0, h), g);
+                }
                 let num = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or_default();
-                p.text(font, (6.0, 3.0), format_args!("{:>5}", num(*old)), muted);
-                p.text(font, (50.0, 3.0), format_args!("{:>5}", num(*new)), muted);
-                p.text(font, (96.0, 3.0), sign, muted);
-                p.text(font, (110.0, 3.0), text, fg);
+                let (o, n) = (num(*old), num(*new));
+                text_v(pt, mono, 40.0 - pt.measure(mono, &o), h, &o, p.muted);
+                text_v(pt, mono, 84.0 - pt.measure(mono, &n), h, &n, p.muted);
+                text_v(pt, sign_f, 92.0, h, sign, sc);
+                text_v(pt, mono, 108.0, h, text, p.fg);
             });
         }
     });

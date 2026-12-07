@@ -1,10 +1,13 @@
-//! Một tab repo: cột trái (Files · Thay đổi · Git), giữa (lịch sử + chi tiết), phải (trình soạn + panel AI).
+//! Một tab repo, bố cục như bản GPUI (`repo_view/mod.rs:1434`): cột trái | giữa (thanh công cụ, banner, lịch sử,
+//! chi tiết, thanh thông báo) | trình soạn | panel AI.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 
 use branchpad_chat::ChatApp;
-use branchpad_core::git::{GitRef, PullMode, Repo, StashEntry, Status, StatusIndex};
+use branchpad_core::git::{
+    EntryKind, GitRef, PullMode, Repo, RepoState, SequenceStep, StashEntry, Status, StatusIndex,
+};
 use branchpad_core::{FileTree, Settings, WatchBatch, Watcher};
 use cpui::{IconName, Ui, Waker};
 
@@ -12,13 +15,49 @@ use crate::detail::Detail;
 use crate::editor::Editor;
 use crate::history::History;
 use crate::jobs::Jobs;
+use crate::search::Search;
+use crate::style::{self, BAR_H, SM, XS};
 use crate::{t, Command};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SideTab {
-    Files,
     Changes,
-    Git,
+    Commits,
+    Files,
+    Search,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MsgKind {
+    Info,
+    Error,
+}
+
+/// Hộp nhập một dòng (tên nhánh, tag, file…).
+#[derive(Clone)]
+pub enum Prompt {
+    NewBranch { start: Option<String> },
+    NewTag { rev: String },
+    RenameBranch { old: String },
+    TrackRemote { remote_branch: String },
+    NewFile { dir: PathBuf },
+    NewFolder { dir: PathBuf },
+    RenameFile { path: PathBuf },
+    Stash,
+}
+
+/// Hộp hỏi lại trước thao tác khó hoàn tác.
+#[derive(Clone)]
+pub enum Confirm {
+    DeleteBranch(String),
+    DeleteRemoteBranch(String),
+    DeleteTag(String),
+    DropStash(String),
+    ResetHard(String),
+    Trash(PathBuf),
+    ForcePush(String),
+    CheckoutCommit(String),
+    Discard(String, bool),
 }
 
 pub struct RepoTab {
@@ -26,12 +65,15 @@ pub struct RepoTab {
     name: String,
     pub status: Status,
     pub index: StatusIndex,
+    pub state: RepoState,
     pub refs: Vec<GitRef>,
     pub stashes: Vec<StashEntry>,
+    pub worktrees: Vec<branchpad_core::git::Worktree>,
     pub tree: FileTree,
     pub history: History,
     pub detail: Detail,
     pub editor: Editor,
+    pub search: Search,
     chat: ChatApp,
     pub side: SideTab,
     pub commit_msg: String,
@@ -46,10 +88,17 @@ pub struct RepoTab {
     pub jobs: Jobs,
     _watcher: Option<Watcher>,
     fs: Receiver<WatchBatch>,
-    /// Thông báo chờ hiện (chữ, có phải lỗi).
-    pub notes: Vec<(String, bool)>,
-    /// File chờ xác nhận bỏ thay đổi (đường dẫn, là file mới chưa theo dõi).
-    pub pending_discard: Option<(String, bool)>,
+    /// Thanh thông báo dưới cột giữa (bản GPUI không dùng toast).
+    pub message: Option<(String, MsgKind)>,
+    pub prompt: Option<(Prompt, String, bool)>,
+    pub confirm: Option<(Confirm, bool)>,
+    /// Cmd+P: (chữ tìm, đã mở hộp).
+    pub quick: Option<(String, bool)>,
+    pub all_files: Vec<String>,
+    /// Repo cần mở thành tab mới (worktree).
+    pub open_requests: Vec<PathBuf>,
+    /// Section đang thu gọn ở tab Git.
+    pub collapsed: std::collections::BTreeSet<&'static str>,
 }
 
 impl RepoTab {
@@ -68,20 +117,27 @@ impl RepoTab {
         let state = settings.repo_state.get(repo.workdir()).cloned().unwrap_or_default();
         let mut chat = ChatApp::new(repo.workdir().to_path_buf());
         chat.waker = Some(waker.clone());
+        let mut collapsed = std::collections::BTreeSet::new();
+        collapsed.insert("remotes");
+        collapsed.insert("tags");
         let mut tab = Self {
             name,
             status: Status::default(),
             index: StatusIndex::new(&Status::default()),
+            state: RepoState::Clean,
             refs: Vec::new(),
             stashes: Vec::new(),
+            worktrees: Vec::new(),
             tree,
             history: History::default(),
             detail: Detail::None,
             editor: Editor::default(),
+            search: Search::default(),
             chat,
             side: match state.sidebar.as_str() {
                 "files" => SideTab::Files,
-                "git" => SideTab::Git,
+                "git" => SideTab::Commits,
+                "search" => SideTab::Search,
                 _ => SideTab::Changes,
             },
             commit_msg: String::new(),
@@ -89,15 +145,20 @@ impl RepoTab {
             show_center: true,
             show_editor: !state.hide_editor,
             show_agent: state.show_agent,
-            left_w: 300.0,
+            left_w: 280.0,
             center_w: 560.0,
-            editor_w: 460.0,
-            history_h: 340.0,
+            editor_w: 560.0,
+            history_h: 420.0,
             jobs: Jobs::new(waker),
             _watcher: watcher,
             fs,
-            notes: Vec::new(),
-            pending_discard: None,
+            message: None,
+            prompt: None,
+            confirm: None,
+            quick: None,
+            all_files: Vec::new(),
+            open_requests: Vec::new(),
+            collapsed,
             repo,
         };
         tab.refresh();
@@ -118,8 +179,21 @@ impl RepoTab {
         if readme.is_file() {
             self.open_in_editor(&readme);
         }
-        if std::env::var("BRANCHPAD_DEMO").as_deref() == Ok("files") {
-            self.side = SideTab::Files;
+        match std::env::var("BRANCHPAD_DEMO").as_deref() {
+            Ok("files") => self.side = SideTab::Files,
+            Ok("git") => self.side = SideTab::Commits,
+            Ok("changes") => {
+                self.side = SideTab::Changes;
+                if let Some(e) = self.status.entries.first() {
+                    self.detail = Detail::working(&self.repo, e.path.clone(), branchpad_core::git::WorkingSide::Unstaged);
+                }
+            }
+            Ok("search") => {
+                self.side = SideTab::Search;
+                self.search.query = "RepoTab".into();
+                self.search.run(&self.repo);
+            }
+            _ => {}
         }
     }
 
@@ -131,17 +205,23 @@ impl RepoTab {
         &self.name
     }
 
-    /// Đọc lại trạng thái, nhánh, stash (nhanh, chạy ngay trên luồng giao diện như bản GPUI làm ở nền).
+    pub fn note(&mut self, text: impl Into<String>, err: bool) {
+        self.message = Some((text.into(), if err { MsgKind::Error } else { MsgKind::Info }));
+    }
+
+    /// Đọc lại trạng thái, nhánh, stash, worktree.
     pub fn refresh(&mut self) {
         match self.repo.status() {
             Ok(s) => {
                 self.index = StatusIndex::new(&s);
                 self.status = s;
             }
-            Err(e) => self.notes.push((e.to_string(), true)),
+            Err(e) => self.note(e.to_string(), true),
         }
+        self.state = self.repo.state();
         self.refs = self.repo.refs().unwrap_or_default();
         self.stashes = self.repo.stashes().unwrap_or_default();
+        self.worktrees = self.repo.worktrees().unwrap_or_default();
     }
 
     /// Nhận sự kiện file / việc nền / AI (cả khi tab không hiện).
@@ -160,11 +240,12 @@ impl RepoTab {
                 self.history.reload(&self.repo);
             }
             self.detail.refresh_working(&self.repo);
+            self.all_files.clear();
         }
         for d in self.jobs.finished() {
             match d.result {
-                Ok(()) => self.notes.push((d.ok_text, false)),
-                Err(e) => self.notes.push((e, true)),
+                Ok(()) => self.note(d.ok_text, false),
+                Err(e) => self.note(e, true),
             }
             self.refresh();
             self.tree.refresh_all(&self.repo);
@@ -189,7 +270,7 @@ impl RepoTab {
             self.pull();
         }
         if ui.action(Command::Push) {
-            self.push();
+            self.push(false);
         }
         if ui.action(Command::StageAll) {
             self.stage_all();
@@ -213,59 +294,95 @@ impl RepoTab {
             self.side = SideTab::Changes;
         }
         if ui.action(Command::GitTab) {
-            self.side = SideTab::Git;
+            self.side = SideTab::Commits;
+        }
+        if ui.action(Command::FindInFiles) {
+            self.side = SideTab::Search;
+            self.search.focus = true;
+        }
+        if ui.action(Command::QuickOpen) {
+            self.quick = Some((String::new(), false));
+        }
+        if ui.action(Command::NewBranch) {
+            self.prompt = Some((Prompt::NewBranch { start: None }, String::new(), false));
+        }
+        if ui.action(Command::Stash) {
+            self.prompt = Some((Prompt::Stash, String::new(), false));
         }
         if ui.action(Command::Save) {
             if let Err(e) = self.editor.save_active() {
-                self.notes.push((e, true));
+                self.note(e, true);
             }
         }
         if ui.action(Command::CloseTab) {
             self.editor.close_active();
         }
+        if ui.action(Command::NewFile) {
+            self.prompt = Some((Prompt::NewFile { dir: self.repo.workdir().to_path_buf() }, String::new(), false));
+        }
+    }
+
+    // ---- Thao tác git (chạy nền) ----
+
+    /// Chạy một lệnh git ở nền; xong thì tải lại trạng thái + lịch sử.
+    pub fn git(&mut self, busy: String, done: String, f: impl FnOnce(&Repo) -> branchpad_core::git::Result<()> + Send + 'static) {
+        if !self.jobs.run(&self.repo, busy, done, true, move |r| f(r).map_err(|e| e.to_string())) {
+            self.note(t!("repo.commit.busy"), false);
+        }
     }
 
     pub fn fetch(&mut self) {
-        self.jobs.run(&self.repo, t!("repo.fetch.busy").into(), t!("repo.fetch.done").into(), true, |r| {
-            r.fetch_all().map_err(|e| e.to_string())
-        });
+        self.git(t!("repo.fetch.busy").into(), t!("repo.fetch.done").into(), |r| r.fetch_all());
     }
 
     fn pull(&mut self) {
         if self.status.upstream.is_none() {
-            self.notes.push((t!("repo.pull.no_upstream").into(), true));
+            self.note(t!("repo.pull.no_upstream"), true);
             return;
         }
-        self.jobs.run(&self.repo, t!("repo.pull.busy").into(), t!("repo.pull.done").into(), true, |r| {
-            r.pull(PullMode::Merge, false).map_err(|e| e.to_string())
-        });
+        self.git(t!("repo.pull.busy").into(), t!("repo.pull.done").into(), |r| r.pull(PullMode::Merge, false));
     }
 
-    fn push(&mut self) {
+    pub fn push(&mut self, force: bool) {
         let Some(branch) = self.status.branch.clone() else {
-            self.notes.push((t!("repo.push.detached").into(), true));
+            self.note(t!("repo.push.detached"), true);
             return;
         };
         let remotes = self.repo.remotes().unwrap_or_default();
-        // Có upstream thì đẩy lên đó; chưa có thì lên remote đầu tiên, cùng tên, đặt upstream.
         let (remote, remote_branch, set_upstream) = match self.status.upstream.as_deref().and_then(|u| u.split_once('/')) {
             Some((r, b)) => (r.to_string(), b.to_string(), false),
             None => match remotes.first() {
                 Some(r) => (r.name.clone(), branch.clone(), true),
                 None => {
-                    self.notes.push((t!("repo.push.no_remote").into(), true));
+                    self.note(t!("repo.push.no_remote"), true);
                     return;
                 }
             },
         };
         let done = t!("repo.push.done", branch = &branch, remote = &remote, remote_branch = &remote_branch);
-        self.jobs.run(&self.repo, t!("repo.push.busy").into(), done, true, move |r| {
-            r.push(&remote, &branch, &remote_branch, set_upstream, false).map_err(|e| e.to_string())
-        });
+        self.git(t!("repo.push.busy").into(), done, move |r| r.push(&remote, &branch, &remote_branch, set_upstream, force));
+    }
+
+    pub fn push_branch(&mut self, branch: String, force: bool) {
+        let upstream = self.refs.iter().find(|r| r.name == branch).and_then(|r| r.upstream.clone());
+        let remotes = self.repo.remotes().unwrap_or_default();
+        let (remote, rb, set) = match upstream.as_deref().and_then(|u| u.split_once('/')) {
+            Some((r, b)) => (r.to_string(), b.to_string(), false),
+            None => match remotes.first() {
+                Some(r) => (r.name.clone(), branch.clone(), true),
+                None => {
+                    self.note(t!("repo.push.no_remote"), true);
+                    return;
+                }
+            },
+        };
+        let done = t!("repo.push.done", branch = &branch, remote = &remote, remote_branch = &rb);
+        self.git(t!("repo.push.busy").into(), done, move |r| r.push(&remote, &branch, &rb, set, force));
     }
 
     pub fn stage_all(&mut self) {
-        let paths: Vec<String> = self.status.entries.iter().filter(|e| e.is_unstaged() || e.kind == branchpad_core::git::EntryKind::Untracked).map(|e| e.path.clone()).collect();
+        let paths: Vec<String> =
+            self.status.entries.iter().filter(|e| e.is_unstaged() || e.kind == EntryKind::Untracked).map(|e| e.path.clone()).collect();
         self.stage(paths);
     }
 
@@ -280,7 +397,7 @@ impl RepoTab {
         }
         let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
         if let Err(e) = self.repo.stage(&refs) {
-            self.notes.push((e.to_string(), true));
+            self.note(e.to_string(), true);
         }
         self.after_index_change();
     }
@@ -291,7 +408,7 @@ impl RepoTab {
         }
         let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
         if let Err(e) = self.repo.unstage(&refs, self.status.head_oid.is_some()) {
-            self.notes.push((e.to_string(), true));
+            self.note(e.to_string(), true);
         }
         self.after_index_change();
     }
@@ -304,7 +421,7 @@ impl RepoTab {
     pub fn commit(&mut self) {
         let msg = self.commit_msg.trim().to_string();
         if msg.is_empty() || (self.status.staged().next().is_none() && !self.amend) {
-            self.notes.push((t!("repo.commit.nothing_staged").into(), true));
+            self.note(t!("repo.commit.nothing_staged"), true);
             return;
         }
         let amend = self.amend;
@@ -317,9 +434,8 @@ impl RepoTab {
     }
 
     pub fn checkout(&mut self, name: String) {
-        self.jobs.run(&self.repo, t!("sidebar.op.checkout").into(), name.clone(), true, move |r| {
-            r.checkout(&name).map_err(|e| e.to_string())
-        });
+        let done = name.clone();
+        self.git(t!("sidebar.op.checkout").into(), done, move |r| r.checkout(&name));
     }
 
     pub fn open_in_editor(&mut self, path: &Path) {
@@ -327,53 +443,20 @@ impl RepoTab {
         self.editor.open(path);
     }
 
+    pub fn reveal(&mut self, path: &Path) {
+        if let Err(e) = branchpad_core::file_tree::reveal_in_finder(path) {
+            self.note(e.to_string(), true);
+        }
+    }
+
+    // ---- Vẽ ----
+
     pub fn show(&mut self, ui: &mut Ui<'_>) {
         self.poll();
         self.handle_actions(ui);
-        for (text, err) in self.notes.drain(..) {
-            let toast = ui.toast(text);
-            if err {
-                toast.danger();
-            }
-        }
-        ui.column().fill().children(|ui| {
-            self.toolbar(ui);
-            ui.separator();
-            self.panes(ui);
-        });
-    }
-
-    fn toolbar(&mut self, ui: &mut Ui<'_>) {
-        let branch = match (&self.status.branch, &self.status.head_oid) {
-            (Some(b), _) => b.clone(),
-            (None, Some(h)) => format!("(detached {})", &h[..h.len().min(7)]),
-            (None, None) => t!("repo.toolbar.no_commits").into(),
-        };
-        let busy = self.jobs.busy.clone();
-        ui.row().w_fill().px(12).py(6).gap(8).items_center().children(|ui| {
-            ui.icon(IconName::GitBranch).size(16);
-            ui.text(&branch).font_bold();
-            if self.status.ahead > 0 || self.status.behind > 0 {
-                ui.text(format_args!("↑{} ↓{}", self.status.ahead, self.status.behind)).muted().text_sm();
-            }
-            if let Some(b) = &busy {
-                ui.spinner().size(14);
-                ui.text(b).muted().text_sm();
-            }
-            ui.spacer();
-            let disabled = busy.is_some();
-            ui.button("Fetch").icon(IconName::Download).small().ghost().disabled(disabled).tooltip(t!("repo.toolbar.fetch_tooltip")).action(Command::Fetch);
-            ui.button("Pull").icon(IconName::ArrowDown).small().ghost().disabled(disabled).action(Command::Pull);
-            ui.button("Push").icon(IconName::Upload).small().ghost().disabled(disabled).action(Command::Push);
-            ui.button("").icon(IconName::Refresh).small().ghost().tooltip(t!("repo.toolbar.refresh")).action(Command::Refresh);
-            let editor_tip = if self.show_editor { t!("repo.toolbar.hide_editor") } else { t!("repo.toolbar.show_editor") };
-            let b = ui.button("").icon(IconName::PanelRight).small().tooltip(editor_tip);
-            let b = if self.show_editor { b.outline() } else { b.ghost() };
-            b.action(Command::ToggleEditor);
-            let b = ui.button("").icon(IconName::Sparkle).small().tooltip(t!("repo.toolbar.agent_tooltip"));
-            let b = if self.show_agent { b.outline() } else { b.ghost() };
-            b.action(Command::ToggleAgent);
-        });
+        self.panes(ui);
+        self.dialogs(ui);
+        self.quick_open(ui);
     }
 
     /// Các cột đang hiện, chia bằng thanh kéo; cột cuối lấy phần còn lại.
@@ -399,20 +482,16 @@ impl RepoTab {
             ui.column().fill().overflow_hidden().children(|ui| match pane {
                 Pane::Side => tab.sidebar(ui),
                 Pane::Center => tab.center(ui),
-                Pane::Editor => {
-                    let tab_ptr: &mut RepoTab = tab;
-                    tab_ptr.editor_pane(ui);
-                }
+                Pane::Editor => tab.editor_pane(ui),
                 Pane::Agent => tab.chat.show(ui),
             });
         }
-        /// Bề rộng tối thiểu của từng cột (panel AI cần chỗ cho thanh chọn model).
         fn min_w(p: Pane) -> f32 {
             match p {
-                Pane::Side => 200.0,
+                Pane::Side => 180.0,
                 Pane::Center => 320.0,
                 Pane::Editor => 280.0,
-                Pane::Agent => 380.0,
+                Pane::Agent => 360.0,
             }
         }
         fn split(tab: &mut RepoTab, ui: &mut Ui<'_>, panes: &[Pane], avail: f32) {
@@ -421,7 +500,6 @@ impl RepoTab {
                 draw(tab, ui, first);
                 return;
             }
-            // Chừa chỗ cho các cột sau (cửa sổ hẹp thì cột trước nhường).
             let max = (avail - rest.iter().map(|p| min_w(*p)).sum::<f32>()).max(min_w(first));
             let min = min_w(first).min(max);
             let mut w = match first {
@@ -444,13 +522,129 @@ impl RepoTab {
     }
 
     fn center(&mut self, ui: &mut Ui<'_>) {
-        let mut h = self.history_h;
-        let second = ui.resizable(&mut h).vertical().min(120).max(2000).first(|ui| {
-            self.history_view(ui);
+        self.toolbar(ui);
+        self.banner(ui);
+        ui.column().w_fill().h_fill().children(|ui| {
+            let mut h = self.history_h;
+            let second = ui.resizable(&mut h).vertical().min(120).max(2000).first(|ui| self.history_view(ui));
+            second.second(|ui| self.detail_view(ui));
+            self.history_h = h;
         });
-        second.second(|ui| {
-            self.detail_view(ui);
+        self.message_bar(ui);
+    }
+
+    /// Thanh công cụ cột giữa (bản GPUI `repo_view/mod.rs:1129`): nhánh dạng viên bên trái, nút ghost bên phải.
+    fn toolbar(&mut self, ui: &mut Ui<'_>) {
+        let p = style::pal(ui);
+        let branch = match (&self.status.branch, &self.status.head_oid) {
+            (Some(b), _) => b.clone(),
+            (None, Some(h)) => format!("(detached {})", &h[..h.len().min(7)]),
+            (None, None) => t!("repo.toolbar.no_commits").into(),
+        };
+        let (ahead, behind) = (self.status.ahead, self.status.behind);
+        let busy = self.jobs.busy.is_some();
+        ui.row().w_fill().h(BAR_H).px(12).gap(4).items_center().bg(p.card.alpha(0.4)).children(|ui| {
+            ui.row().px(8).py(2).gap(6).items_center().rounded_md().bg(p.bg).border(1, p.border).children(|ui| {
+                ui.icon(IconName::GitBranch).size(12).text_color(p.primary);
+                ui.text(&branch).text_size(XS).font_weight(cpui::FontWeight::MEDIUM);
+                if ahead > 0 || behind > 0 {
+                    ui.row().px(4).py(1).rounded_sm().bg(p.primary.alpha(0.18)).children(|ui| {
+                        ui.text(format_args!("↑{ahead} ↓{behind}")).text_size(XS).font_bold().text_color(p.primary);
+                    });
+                }
+            });
+            ui.spacer();
+            ui.button(t!("repo.toolbar.find")).icon(IconName::Search).small().ghost().tooltip("⌘⇧F").action(Command::FindInFiles);
+            ui.button("Fetch").icon(IconName::Download).small().ghost().disabled(busy).tooltip(t!("repo.toolbar.fetch_tooltip")).action(Command::Fetch);
+            let pull = if behind > 0 { format!("Pull ↓{behind}") } else { "Pull".into() };
+            ui.button(pull).icon(IconName::ArrowDown).small().ghost().disabled(busy).action(Command::Pull);
+            let push = if ahead > 0 { format!("Push ↑{ahead}") } else { "Push".into() };
+            ui.button(push).icon(IconName::Upload).small().ghost().disabled(busy).action(Command::Push);
+            ui.button("Stash").icon(IconName::Archive).small().ghost().tooltip(t!("repo.toolbar.stash_tooltip")).action(Command::Stash);
+            ui.button("").icon(IconName::Refresh).small().ghost().tooltip(t!("repo.toolbar.refresh")).action(Command::Refresh);
+            if !self.show_editor {
+                let b = ui.button("AI").icon(IconName::Sparkle).small().tooltip(t!("repo.toolbar.agent_tooltip"));
+                let b = if self.show_agent { b.outline() } else { b.ghost() };
+                b.action(Command::ToggleAgent);
+            }
+            let tip = if self.show_editor { t!("repo.toolbar.hide_editor") } else { t!("repo.toolbar.show_editor") };
+            ui.button("").icon(IconName::PanelRight).small().ghost().tooltip(tip).action(Command::ToggleEditor);
         });
-        self.history_h = h;
+        ui.separator();
+    }
+
+    /// Banner khi đang merge / rebase / cherry-pick / revert.
+    fn banner(&mut self, ui: &mut Ui<'_>) {
+        if self.state == RepoState::Clean {
+            return;
+        }
+        let p = style::pal(ui);
+        let label = crate::i18n::repo_state_label(self.state);
+        let conflicts = self.status.conflicted().count();
+        let text = if conflicts > 0 {
+            t!("repo.banner.conflicts", state = label, n = conflicts)
+        } else {
+            t!("repo.banner.resolved", state = label)
+        };
+        let mut step = None;
+        ui.row().w_fill().px(12).py(4).gap(8).items_center().bg(p.warning.alpha(0.15)).children(|ui| {
+            ui.text(&text).text_size(SM).w_fill();
+            if ui.button(t!("repo.banner.continue")).small().primary().disabled(conflicts > 0).clicked() {
+                step = Some(SequenceStep::Continue);
+            }
+            if self.state.can_skip() && ui.button(t!("repo.banner.skip")).small().ghost().clicked() {
+                step = Some(SequenceStep::Skip);
+            }
+            if ui.button(t!("common.cancel")).small().danger().clicked() {
+                step = Some(SequenceStep::Abort);
+            }
+        });
+        ui.separator();
+        if let Some(s) = step {
+            let busy = match s {
+                SequenceStep::Continue => t!("repo.sequence.continuing"),
+                SequenceStep::Skip => t!("repo.sequence.skipping"),
+                SequenceStep::Abort => t!("repo.sequence.aborting"),
+            };
+            self.git(busy.into(), label.into(), move |r| r.sequence(s));
+        }
+    }
+
+    /// Thanh thông báo dưới cột giữa: đang chạy / lỗi / xong.
+    fn message_bar(&mut self, ui: &mut Ui<'_>) {
+        let p = style::pal(ui);
+        let (text, icon, color, closable) = if let Some(b) = &self.jobs.busy {
+            (b.clone(), IconName::Loader, p.muted, false)
+        } else if let Some((m, k)) = &self.message {
+            match k {
+                MsgKind::Error => (m.clone(), IconName::Warning, p.danger, true),
+                MsgKind::Info => (m.clone(), IconName::Check, p.success, true),
+            }
+        } else {
+            return;
+        };
+        let mut close = false;
+        ui.scroll().w_fill().max_h(120).px(12).py(8).bg(color.alpha(0.12)).children(|ui| {
+            ui.row().w_fill().gap(8).items_start().children(|ui| {
+                if self.jobs.busy.is_some() {
+                    ui.spinner().size(16);
+                } else {
+                    ui.icon(icon).size(16).text_color(color);
+                }
+                ui.text(&text).text_size(SM).selectable().w_fill();
+                if closable && ui.button(t!("common.close")).small().ghost().clicked() {
+                    close = true;
+                }
+            });
+        });
+        if close {
+            self.message = None;
+        }
+    }
+}
+
+impl RepoTab {
+    pub fn show_agent_flag(&self) -> bool {
+        self.show_agent
     }
 }

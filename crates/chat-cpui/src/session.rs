@@ -63,6 +63,8 @@ pub struct Session {
     pub queued: Vec<String>,
     /// Lượt vừa xong là do bấm Dừng (giữ hàng chờ lại, không gửi tiếp).
     pub last_stopped: bool,
+    /// Bấm "Gửi ngay" ở tin chờ: lượt đang chạy bị dừng, xong thì gửi tin đầu hàng chờ thay vì giữ hàng chờ.
+    pub send_now: bool,
     /// Nhóm bước làm việc đang mở (theo chỉ số mục đầu nhóm); mặc định thu gọn.
     pub expanded: BTreeSet<usize>,
     /// Trạng thái ảo hoá danh sách chat.
@@ -113,6 +115,7 @@ impl Session {
             queued: Vec::new(),
             expanded: BTreeSet::new(),
             last_stopped: false,
+            send_now: false,
             view: ChatView::default(),
         }
     }

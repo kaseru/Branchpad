@@ -199,7 +199,8 @@ impl ChatApp {
                 }
             }
             // Như bản GPUI: lượt xong (kể cả lỗi) thì gửi tin chờ kế tiếp; bấm Dừng thì giữ hàng chờ lại.
-            if !s.queued.is_empty() && !s.last_stopped {
+            let send_now = std::mem::take(&mut s.send_now);
+            if !s.queued.is_empty() && (!s.last_stopped || send_now) {
                 let next = s.queued.remove(0);
                 self.send(i, next, None);
             }
@@ -639,6 +640,20 @@ mod tests {
         assert!(app.0.image_error.is_some(), "non-image reported");
         let joined = session::join_images("xem", &app.0.images);
         assert_eq!(session::split_images(&joined).1, vec![png]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Hàng chờ có tin: vẽ được (ảnh `BP_QUEUE_SNAP` nếu đặt biến môi trường để xem bằng mắt).
+    #[test]
+    fn queued_messages_render() {
+        let dir = std::env::temp_dir().join(format!("bp-q-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = ChatApp::with_settings(dir.clone(), Settings::default());
+        app.sessions[0].queued.push("Sửa luôn phần test cho module search".into());
+        app.sessions[0].queued.push(session::join_images("Xem ảnh này rồi chỉnh lại khoảng cách\nchi tiết: padding 12px", &[dir.join("a.png"), dir.join("b.png")]));
+        let out = std::env::var("BP_QUEUE_SNAP").map(PathBuf::from).unwrap_or_else(|_| dir.join("q.png"));
+        snapshot::render(&mut app, 460.0, 520.0, true, &out, |_| false).unwrap();
+        assert_eq!(app.sessions[0].queued.len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

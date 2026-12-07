@@ -50,6 +50,14 @@ impl Chrome {
 }
 
 const XS: f32 = 12.0;
+
+/// Thao tác trên một tin trong hàng chờ.
+#[derive(Clone, Copy)]
+enum QueueAct {
+    SendNow,
+    Edit,
+    Remove,
+}
 const SM: f32 = 14.0;
 
 thread_local! {
@@ -322,7 +330,7 @@ impl ChatApp {
         };
         let mut send = false;
         let mut stop = false;
-        let mut unqueue = None;
+        let mut queue_act = None;
         let focused = self.composer_focused;
         let mut field_theme = ui.theme();
         field_theme.background = c.card;
@@ -338,22 +346,57 @@ impl ChatApp {
         let kind = self.sessions[i].cli;
         let models = self.models(kind);
         ui.column().w_fill().px(12).pt(4).pb(8).gap(6).children(|ui| {
+            // Hàng chờ: một thẻ có tiêu đề (số tin, trạng thái), mỗi tin một dòng có số thứ tự, nội dung (tối đa
+            // 2 dòng, số ảnh kèm theo) và các nút Gửi ngay / Sửa / Bỏ.
             let queued = &self.sessions[i].queued;
             if !queued.is_empty() {
                 let title = if running { t!("agent.queue.title", n = queued.len()) } else { t!("agent.queue.paused", n = queued.len()) };
-                ui.row().px(4).children(|ui| {
-                    ui.text(title).text_size(XS).muted();
-                });
-                for (q, text) in queued.iter().enumerate() {
-                    ui.key(("queued", q), |ui| {
-                        ui.row().w_fill().gap(8).pl(10).pr(4).py(4).items_center().rounded_lg().border(1, c.border).bg(c.bg).children(|ui| {
-                            ui.text(text.lines().next().unwrap_or_default()).text_size(SM).truncate().w_fill();
-                            if ui.button("").icon(IconName::Close).small().ghost().tooltip(t!("agent.queue.remove")).clicked() {
-                                unqueue = Some(q);
-                            }
-                        });
+                ui.column().w_fill().rounded_lg().border(1, c.border).bg(c.bg).children(|ui| {
+                    ui.row().w_fill().gap(6).px(10).pt(7).pb(5).items_center().children(|ui| {
+                        ui.icon(IconName::List).size(13).text_color(c.primary);
+                        ui.text(title).text_size(XS).muted().truncate().w_fill();
                     });
-                }
+                    for (q, msg) in queued.iter().enumerate() {
+                        let (text, imgs) = session::split_images(msg);
+                        let text = text.trim();
+                        ui.key(("queued", q), |ui| {
+                            ui.separator();
+                            ui.row().w_fill().gap(8).pl(10).pr(4).py(6).items_center().children(|ui| {
+                                ui.column().w(20).h(20).rounded_full().bg(c.primary.alpha(0.14)).items_center().justify_center().children(|ui| {
+                                    ui.text(format!("{}", q + 1)).text_size(11.0).text_color(c.primary).font_weight(cpui::FontWeight::SEMIBOLD);
+                                });
+                                ui.column().w_fill().gap(2).children(|ui| {
+                                    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
+                                    let first = lines.next().unwrap_or_default();
+                                    ui.text(first).text_size(SM).truncate().w_fill();
+                                    let more = lines.next();
+                                    if more.is_some() || !imgs.is_empty() {
+                                        ui.row().gap(6).items_center().children(|ui| {
+                                            if !imgs.is_empty() {
+                                                ui.icon(IconName::Image).size(12).text_color(c.muted);
+                                                ui.text(t!("agent.queue.images", n = imgs.len())).text_size(XS).muted();
+                                            }
+                                            if let Some(l) = more {
+                                                ui.text(l.trim()).text_size(XS).muted().truncate().w_fill();
+                                            }
+                                        });
+                                    }
+                                });
+                                ui.row().gap(2).items_center().children(|ui| {
+                                    if ui.button(t!("agent.queue.send_now_label")).icon(IconName::ArrowUp).small().outline().tooltip(t!("agent.queue.send_now")).clicked() {
+                                        queue_act = Some((q, QueueAct::SendNow));
+                                    }
+                                    if ui.button("").icon(IconName::Edit).small().ghost().tooltip(t!("agent.queue.edit")).clicked() {
+                                        queue_act = Some((q, QueueAct::Edit));
+                                    }
+                                    if ui.button("").icon(IconName::Close).small().ghost().tooltip(t!("agent.queue.remove")).clicked() {
+                                        queue_act = Some((q, QueueAct::Remove));
+                                    }
+                                });
+                            });
+                        });
+                    }
+                });
             }
             // Ảnh đính kèm chờ gửi: thẻ tên ảnh có nút bỏ (bản GPUI hiện ảnh thu nhỏ).
             let mut remove = None;
@@ -438,8 +481,38 @@ impl ChatApp {
                     }
                 });
         });
-        if let Some(q) = unqueue {
-            self.sessions[i].queued.remove(q);
+        match queue_act {
+            Some((q, QueueAct::Remove)) => {
+                self.sessions[i].queued.remove(q);
+            }
+            Some((q, QueueAct::Edit)) => {
+                // Đưa tin về ô soạn (nối sau phần đang gõ), ảnh về danh sách ảnh đính kèm.
+                let (text, imgs) = session::split_images(&self.sessions[i].queued.remove(q));
+                let text = text.trim();
+                if self.input.trim().is_empty() {
+                    self.input = text.to_string();
+                } else if !text.is_empty() {
+                    self.input = format!("{}\n\n{text}", self.input.trim_end());
+                }
+                self.images.extend(imgs);
+            }
+            Some((q, QueueAct::SendNow)) => {
+                let s = &mut self.sessions[i];
+                let msg = s.queued.remove(q);
+                if s.is_running() {
+                    // Dừng lượt đang chạy; lượt kết thúc thì `poll` gửi tin này (đã đưa lên đầu hàng chờ).
+                    s.queued.insert(0, msg);
+                    s.send_now = true;
+                    if let Some(run) = &s.run {
+                        run.cancel();
+                    }
+                    s.stopping = true;
+                } else {
+                    self.show_history = false;
+                    self.send(i, msg, Some(ui.waker()));
+                }
+            }
+            None => {}
         }
         if stop {
             let s = &mut self.sessions[i];

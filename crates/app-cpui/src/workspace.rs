@@ -26,6 +26,8 @@ pub struct Workspace {
     /// Lần kiểm tra lưu gần nhất và nội dung đã lưu (chỉ ghi khi đổi).
     saved_at: Option<std::time::Instant>,
     saved_json: String,
+    /// Đã phóng to cửa sổ lúc mở app.
+    maximized: bool,
     active: usize,
     errors: Vec<String>,
 }
@@ -34,7 +36,7 @@ impl Workspace {
     pub fn new(settings: Settings, args: Vec<PathBuf>) -> Self {
         let pending = if args.is_empty() { settings.repos.clone() } else { args };
         let restore_active = settings.active_repo.clone();
-        Self { settings, pending, tabs: Vec::new(), closing: None, active: 0, errors: Vec::new(), restore_active, saved_at: None, saved_json: String::new() }
+        Self { settings, pending, tabs: Vec::new(), closing: None, active: 0, errors: Vec::new(), restore_active, saved_at: None, saved_json: String::new(), maximized: false }
     }
 
     pub fn open(&mut self, ui: &mut Ui<'_>, path: PathBuf) {
@@ -222,6 +224,11 @@ impl Workspace {
 
 impl App for Workspace {
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        // Như bản GPUI: cửa sổ mở lên là phóng to (một lần, người dùng thu nhỏ sau đó thì giữ).
+        if !self.maximized {
+            self.maximized = true;
+            ui.set_window_maximized(true);
+        }
         let opening = !self.pending.is_empty();
         for path in std::mem::take(&mut self.pending) {
             self.open(ui, path);

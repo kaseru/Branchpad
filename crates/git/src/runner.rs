@@ -121,6 +121,8 @@ pub struct Repo {
     workdir: PathBuf,
     git_dir: PathBuf,
     ssh_command: Option<String>,
+    /// `false`: thư mục thường không có git (mở được để xem / sửa file, không có lịch sử, thay đổi…).
+    is_git: bool,
 }
 
 impl Repo {
@@ -152,9 +154,34 @@ impl Repo {
             workdir: PathBuf::from(workdir),
             git_dir: PathBuf::from(git_dir),
             ssh_command: None,
+            is_git: true,
         };
         repo.ssh_command = repo.batch_ssh_command();
         Ok(repo)
+    }
+
+    /// Mở repo chứa `path`; không nằm trong repo git nào thì mở như thư mục thường
+    /// ([`Repo::is_git`] = `false`). Lỗi khi `path` không phải thư mục.
+    pub fn open_or_folder(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        match Self::open(path) {
+            Ok(repo) => Ok(repo),
+            Err(_) if path.is_dir() => {
+                let workdir = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+                Ok(Repo {
+                    git_dir: workdir.join(".git"),
+                    workdir,
+                    ssh_command: None,
+                    is_git: false,
+                })
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Có phải repo git không (`false`: thư mục thường, mở bằng [`Repo::open_or_folder`]).
+    pub fn is_git(&self) -> bool {
+        self.is_git
     }
 
     pub fn workdir(&self) -> &Path {

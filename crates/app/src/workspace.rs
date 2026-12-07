@@ -286,6 +286,7 @@ impl Workspace {
                 let active = i == self.active;
                 let name = tab.name().to_string();
                 let unread = tab.unread;
+                let icon = if tab.repo.is_git() { IconName::GitBranch } else { IconName::Folder };
                 let running = tab.ai_running().then(|| if tab.ai_waiting() { p.warning } else { p.primary });
                 let w = widths[i];
                 let r = ui.key(tab.workdir(), |ui| {
@@ -296,7 +297,7 @@ impl Workspace {
                         }
                         pt.rect(Rect::new(w - 1.0, 0.0, 1.0, h), p.border);
                         let fg = if active { p.fg } else { p.muted };
-                        icon_v(pt, IconName::GitBranch, 12.0, h, 12.0, if active { p.primary } else { p.muted });
+                        icon_v(pt, icon, 12.0, h, 12.0, if active { p.primary } else { p.muted });
                         let f = if active { font_xs().bold() } else { font_xs() };
                         let label = fit(pt, f, &name, w - 62.0);
                         text_v(pt, f, 32.0, h, &label, fg);
@@ -578,6 +579,43 @@ mod tests {
         let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
         let mut app = Host(Workspace::new(Settings::default(), vec![repo]), false);
         branchpad_chat::snapshot::render_with(&mut app, 1200.0, 760.0, Theme::dark(), std::path::Path::new(&out), |h| !h.1).unwrap();
+    }
+
+    /// Thư mục không có git vẫn mở được: chỉ Files / Search, không cột lịch sử; tìm chữ và Cmd+P vẫn chạy.
+    /// Ảnh để soát: `BP_FOLDER_SNAP=/tmp/f.png cargo test -p branchpad plain_folder_opens`.
+    #[test]
+    fn plain_folder_opens() {
+        let dir = std::env::temp_dir().join(format!("bp-plain-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::create_dir_all(dir.join("node_modules/x")).unwrap();
+        std::fs::write(dir.join("notes.md"), "# Ghi chú\nfind me here\n").unwrap();
+        std::fs::write(dir.join("src/main.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(dir.join("node_modules/x/i.js"), "find me\n").unwrap();
+        let mut app = Workspace::new(Settings::default(), vec![dir.clone()]);
+        let mut target = Offscreen::new(1200.0, 760.0, 1.0).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        ctx.frame(&mut target, &mut app);
+        ctx.frame(&mut target, &mut app);
+        assert!(app.errors.is_empty(), "no error: {:?}", app.errors);
+        assert_eq!(app.tabs.len(), 1);
+        let tab = &mut app.tabs[0];
+        assert!(!tab.repo.is_git());
+        assert!(tab.side == crate::repo::SideTab::Files);
+        assert!(!tab.center_visible());
+        tab.switch_side(crate::repo::SideTab::Commits);
+        assert!(tab.side == crate::repo::SideTab::Files, "All Commits hidden");
+        let mut files = tab.repo.list_files().unwrap();
+        files.sort();
+        assert_eq!(files, vec!["notes.md".to_string(), "src/main.rs".to_string()]);
+        let opts = branchpad_core::git::GrepOpts { case_sensitive: false, whole_word: false, regex: false };
+        let hits = tab.repo.grep("find me", opts, 100).expect("grep works outside git");
+        assert!(hits.iter().any(|m| m.path == "notes.md"), "found in notes.md");
+        if let Ok(out) = std::env::var("BP_FOLDER_SNAP") {
+            tab.open_in_editor(&dir.join("notes.md"));
+            branchpad_chat::snapshot::render_with(&mut app, 1200.0, 760.0, Theme::dark(), std::path::Path::new(&out), |_| false).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Mở lại repo ở luồng nền: khung đầu hiện màn chờ ngay, nạp xong thì tab đúng thứ tự và chọn lại repo cũ.

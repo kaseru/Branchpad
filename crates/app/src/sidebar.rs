@@ -37,7 +37,7 @@ impl RepoTab {
         // Tên repo.
         ui.row().w_fill().h(BAR_H).px(12).gap(8).items_center().children(|ui| {
             ui.column().size(20, 20).rounded_sm().bg(p.primary.alpha(0.15)).items_center().justify_center().children(|ui| {
-                ui.icon(IconName::GitBranch).size(12).text_color(p.primary);
+                ui.icon(if self.repo.is_git() { IconName::GitBranch } else { IconName::Folder }).size(12).text_color(p.primary);
             });
             ui.text(self.name()).text_size(SM).font_bold().truncate();
         });
@@ -60,9 +60,14 @@ impl RepoTab {
             (SideTab::Files, IconName::Folder, t!("sidebar.tab.files"), 0),
             (SideTab::Search, IconName::Search, t!("sidebar.tab.search"), 0),
         ];
+        // Thư mục không có git: ẩn Changes / All Commits.
+        let git = self.repo.is_git();
         let mut pick = None;
         ui.column().w_fill().px(8).py(4).gap(1).children(|ui| {
             for (tab, icon, label, count) in items {
+                if !git && matches!(tab, SideTab::Changes | SideTab::Commits) {
+                    continue;
+                }
                 let sel = self.side == tab;
                 let r = row(ui, ("nav", tab as u8), 27.0, sel, p, |pt, _| {
                     let h = pt.size().1;
@@ -309,10 +314,13 @@ impl RepoTab {
                 new_file = ui.button("File").icon(IconName::Plus).small().ghost().clicked();
                 new_folder = ui.button(t!("sidebar.files.folder")).icon(IconName::Plus).small().ghost().clicked();
                 ui.spacer();
-                // Hiện / ẩn cột lịch sử + chi tiết (mặc định ẩn ở tab Files), như bản GPUI.
-                let tip = if center_on { t!("sidebar.files.hide_history") } else { t!("sidebar.files.show_history") };
-                let b = ui.button("").icon(IconName::GitBranch).small().tooltip(tip);
-                toggle_center = if center_on { b.outline() } else { b.ghost() }.clicked();
+                // Hiện / ẩn cột lịch sử + chi tiết (mặc định ẩn ở tab Files), như bản GPUI. Thư mục không có
+                // git thì không có lịch sử để hiện.
+                if self.repo.is_git() {
+                    let tip = if center_on { t!("sidebar.files.hide_history") } else { t!("sidebar.files.show_history") };
+                    let b = ui.button("").icon(IconName::GitBranch).small().tooltip(tip);
+                    toggle_center = if center_on { b.outline() } else { b.ghost() }.clicked();
+                }
             });
         });
         if quick {

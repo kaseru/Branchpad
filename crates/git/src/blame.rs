@@ -115,7 +115,9 @@ impl Repo {
         // Mã 1 = không có kết quả.
         let out = self.run_bytes(
             &{
-                let mut args = vec!["grep", "-n", "-I", "-z", "--untracked", "--no-color"];
+                // Thư mục thường: `--no-index` tìm trong file trên đĩa (vẫn theo .gitignore nếu có).
+                let scope = if self.is_git() { "--untracked" } else { "--no-index" };
+                let mut args = vec!["grep", "-n", "-I", "-z", scope, "--no-color"];
                 if !opts.case_sensitive {
                     args.push("-i");
                 }
@@ -131,8 +133,11 @@ impl Repo {
         Ok(parse_grep(&String::from_utf8_lossy(&out), limit))
     }
 
-    /// Mọi file của repo (đã theo dõi + mới, trừ file bị .gitignore).
+    /// Mọi file của repo (thư mục thường: mọi file trên đĩa trừ thư mục ẩn / build) (đã theo dõi + mới, trừ file bị .gitignore).
     pub fn list_files(&self) -> Result<Vec<String>> {
+        if !self.is_git() {
+            return Ok(walk_files(self.workdir()));
+        }
         let out = self.run_bytes(
             &["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
             &[0],
@@ -148,7 +153,7 @@ impl Repo {
 
     /// Trong các đường dẫn (tương đối) cho trước, đường dẫn nào bị .gitignore.
     pub fn ignored(&self, paths: &[String]) -> Result<HashSet<String>> {
-        if paths.is_empty() {
+        if paths.is_empty() || !self.is_git() {
             return Ok(HashSet::new());
         }
         let mut input = paths.join("\0");
@@ -196,4 +201,34 @@ mod tests {
         assert_eq!(g[0].line_no, 12);
         assert_eq!(g[1].text, "hi");
     }
+}
+
+/// File trong thư mục thường (không có git để hỏi): đi hết cây thư mục, bỏ thư mục ẩn và thư mục
+/// build / thư viện hay gặp, tối đa 50 000 file.
+fn walk_files(root: &std::path::Path) -> Vec<String> {
+    const SKIP: [&str; 6] = ["node_modules", "target", "build", "dist", "Pods", "__pycache__"];
+    const MAX: usize = 50_000;
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_dir() {
+                if !name.starts_with('.') && !SKIP.contains(&name.as_str()) {
+                    stack.push(e.path());
+                }
+            } else if ft.is_file() {
+                if let Ok(rel) = e.path().strip_prefix(root) {
+                    out.push(rel.to_string_lossy().replace('\\', "/"));
+                    if out.len() >= MAX {
+                        return out;
+                    }
+                }
+            }
+        }
+    }
+    out.sort();
+    out
 }

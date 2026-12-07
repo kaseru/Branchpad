@@ -138,20 +138,24 @@ pub struct Preload {
 
 impl Preload {
     pub fn load(path: &Path, saved: &std::collections::BTreeMap<PathBuf, branchpad_core::settings::RepoState>) -> Result<Self, String> {
-        let repo = Repo::open(path).map_err(|e| e.to_string())?;
+        // Thư mục không có git vẫn mở được (chỉ Files / Search / trình soạn / AI).
+        let repo = Repo::open_or_folder(path).map_err(|e| e.to_string())?;
         let root = FileTree::read_dir_at(&repo, repo.workdir(), repo.workdir()).ok();
         let mut history = History::default();
-        history.reload(&repo);
+        let git = repo.is_git();
+        if git {
+            history.reload(&repo);
+        }
         let bases = saved
             .get(repo.workdir())
             .map(|s| s.open_files.iter().filter(|f| f.is_file()).map(|f| (f.clone(), base_of(&repo, f))).collect())
             .unwrap_or_default();
         Ok(Self {
-            status: repo.status().map_err(|e| e.to_string()),
+            status: if git { repo.status().map_err(|e| e.to_string()) } else { Ok(Status::default()) },
             state: repo.state(),
-            refs: repo.refs().unwrap_or_default(),
-            stashes: repo.stashes().unwrap_or_default(),
-            worktrees: repo.worktrees().unwrap_or_default(),
+            refs: if git { repo.refs().unwrap_or_default() } else { Vec::new() },
+            stashes: if git { repo.stashes().unwrap_or_default() } else { Vec::new() },
+            worktrees: if git { repo.worktrees().unwrap_or_default() } else { Vec::new() },
             root,
             history,
             bases,
@@ -210,6 +214,7 @@ impl RepoTab {
             search: Search::default(),
             chat,
             side: match state.sidebar.as_str() {
+                _ if !repo.is_git() => SideTab::Files,
                 "files" => SideTab::Files,
                 "git" => SideTab::Commits,
                 "search" => SideTab::Search,
@@ -286,7 +291,8 @@ impl RepoTab {
 
     /// Cột giữa (lịch sử + chi tiết) ẩn ở tab Files / Search để trình soạn có chỗ, trừ khi bật lại (Cmd+Alt+H).
     pub fn center_visible(&self) -> bool {
-        !matches!(self.side, SideTab::Files | SideTab::Search) || self.force_center
+        // Thư mục không có git: không có lịch sử / chi tiết commit, cột giữa luôn ẩn.
+        self.repo.is_git() && !matches!(self.side, SideTab::Files | SideTab::Search) || self.force_center
     }
 
     /// Trình soạn hiện khi bật, hoặc luôn hiện khi cột giữa đang ẩn.
@@ -303,6 +309,9 @@ impl RepoTab {
 
     /// Đổi mục cột trái. Sang Changes / All Commits mà trình soạn chưa mở file nào thì ẩn nó cho gọn.
     pub fn switch_side(&mut self, tab: SideTab) {
+        if !self.repo.is_git() && matches!(tab, SideTab::Changes | SideTab::Commits) {
+            return;
+        }
         self.side = tab;
         if !matches!(tab, SideTab::Files | SideTab::Search) && self.editor.tabs.is_empty() {
             self.show_editor = false;
@@ -327,6 +336,9 @@ impl RepoTab {
 
     /// Đọc lại trạng thái, nhánh, stash, worktree.
     pub fn refresh(&mut self) {
+        if !self.repo.is_git() {
+            return;
+        }
         match self.repo.status() {
             Ok(s) => {
                 self.index = StatusIndex::new(&s);
@@ -392,7 +404,9 @@ impl RepoTab {
         if ui.action(Command::Refresh) {
             self.refresh();
             self.tree.refresh_all(&self.repo);
-            self.history.reload(&self.repo);
+            if self.repo.is_git() {
+                self.history.reload(&self.repo);
+            }
         }
         if ui.action(Command::Fetch) {
             self.fetch();

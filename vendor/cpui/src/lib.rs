@@ -119,7 +119,8 @@ pub mod doctest;
 mod edit;
 mod element;
 mod file_dialog;
-// [Branchpad] giới hạn frame / giây.
+// [Branchpad] giới hạn frame / giây, con trỏ nhấp nháy.
+mod caret_blink;
 mod frame_cap;
 #[cfg(feature = "i18n")]
 pub mod i18n;
@@ -155,6 +156,7 @@ pub use cpui_render::{
     TextCluster,
 };
 pub use date::Date;
+pub use caret_blink::caret_visible;
 pub use frame_cap::set_max_frame_rate;
 pub use file_dialog::{FileDialog, FileDialogKind, FileDialogOutcome, FileFilter};
 pub use id::Id;

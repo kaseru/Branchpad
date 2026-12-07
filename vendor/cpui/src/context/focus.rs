@@ -34,6 +34,12 @@ impl Context {
 
     /// Waits for layout to establish which widgets are inside an open or just closing modal.
     pub(crate) fn request_widget_focus(&mut self, id: Id) {
+        // [Branchpad] `Ui::focus` trong khung có bấm chuột: coi như cú bấm đã chọn widget đó. Bản gốc xoá
+        // focus sau khung (bấm không trúng widget nhận focus), nên vùng tự vẽ (trình soạn) không lấy được focus
+        // bằng chuột.
+        if self.input.pressed {
+            self.focus_claimed = true;
+        }
         if self.modal_before || self.modal.is_some() {
             self.deferred_focus = Some(id);
         } else {

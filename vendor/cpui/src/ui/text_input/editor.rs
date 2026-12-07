@@ -783,6 +783,8 @@ impl Editor<'_, '_> {
             (caret_point.0 - scroll.0, caret_point.1 - scroll.1)
         };
         let caret_rect = Rect::new(caret_at.0, caret_at.1, 1.0, self.layout.advance);
+        // [Branchpad] Con trỏ nhấp nháy: `focused` của nội dung chỉ dùng để vẽ con trỏ.
+        let focused = focused && !self.read_only && crate::caret_blink::caret_visible(ui);
         let element = Content::Input {
             text: text.clone(),
             preedit,

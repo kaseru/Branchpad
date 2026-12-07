@@ -8,4 +8,11 @@ Bản gốc: crate `cpui` 0.1.4 trên crates.io, dùng qua `[patch.crates-io]` t
   `0.9 / fps` giây (như bản vá `gpui::set_max_frame_rate`). Bản gốc xin 120 Hz: màn 175 Hz khi cuộn vẽ
   ~120 frame/giây, vẽ bằng CPU nên tốn CPU tỉ lệ thuận. App đặt 60 theo cài đặt "Limit to 60 FPS".
 
+- `src/context/focus.rs` (`request_widget_focus`): `Ui::focus` gọi trong khung có bấm chuột thì coi như cú bấm
+  đã chọn widget đó (`focus_claimed`). Bản gốc xoá focus cuối khung khi bấm không trúng widget nhận focus, nên
+  trình soạn (các khối chữ là canvas thường, focus ở một canvas nhận phím riêng) không lấy được focus bằng chuột.
+
+- `src/caret_blink.rs` + `src/ui/text_input/editor.rs` (`element`): con trỏ ô nhập nhấp nháy 530 ms (bản gốc đứng
+  yên), hiện liền khi gõ / di chuyển / bấm. `cpui::caret_visible(ui)` để widget tự vẽ (trình soạn) nháy cùng nhịp.
+
 Lên phiên bản cpui mới: bỏ patch nếu bản mới đã có giới hạn frame, không thì chép lại các chỗ `[Branchpad]`.

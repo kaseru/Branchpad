@@ -66,6 +66,10 @@ pub struct CodeView {
     rows_key: (u64, u32, u32, bool),
     /// Vị trí x muốn giữ khi đi lên / xuống theo hàng.
     want_x: Option<f32>,
+    /// Vùng soạn trên cửa sổ lần vẽ trước (test bấm chuột).
+    pub view_rect: Rect,
+    /// Bề rộng phần chữ (gập dòng theo bề rộng này).
+    text_w: f32,
 }
 
 /// Số hàng mỗi khối canvas. Khối không đổi khi cuộn nên CPUI chỉ vẽ lại vùng trình soạn, không phải cả cửa sổ.
@@ -126,6 +130,8 @@ impl CodeView {
             row_cache: Vec::new(),
             rows_key: (u64::MAX, 0, 0, false),
             want_x: None,
+            view_rect: Rect::new(0.0, 0.0, 0.0, 0.0),
+            text_w: 600.0,
         }
     }
 
@@ -247,6 +253,7 @@ impl CodeView {
         let gutter = digits * cw + 26.0;
         let text_x = gutter + 8.0;
         let text_w = (self.view_w - text_x - 2.0 * cw).max(cw * 20.0);
+        self.text_w = text_w;
         self.layout(ui, cw, text_w);
         let syntax = palette(theme_id, p.dark);
         let sel = self.buf.selection();
@@ -254,6 +261,8 @@ impl CodeView {
         let (sy, sx) = (self.scroll_y, if self.wrap { 0.0 } else { self.scroll_x });
         let matches: Vec<(Pos, Pos)> = self.find.as_ref().map(|f| self.buf.find_all(&f.query, f.case)).unwrap_or_default();
         let focused = self.focus;
+        // Con trỏ nhấp nháy cùng nhịp với ô nhập của CPUI (chỉ khi có focus).
+        let caret_on = focused && cpui::caret_visible(ui);
         let preedit = self.preedit.clone();
         let view_h = self.view_h;
         let nrows = self.rows.len();
@@ -354,7 +363,7 @@ impl CodeView {
                                         pt.rect(Rect::new(x, y, pw, lh), p.bg);
                                         pt.text(font, (x, y + ty), &preedit, p.fg);
                                         pt.rect(Rect::new(x, y + lh - 3.0, pw, 1.0), p.fg);
-                                    } else {
+                                    } else if caret_on {
                                         pt.rect(Rect::new(x, y + 2.0, 2.0, lh - 4.0), p.primary);
                                     }
                                 }
@@ -372,6 +381,7 @@ impl CodeView {
             ui.focus(&ime);
         }
         self.focus = ime.focused();
+        self.view_rect = frame.rect();
         if frame.rect().h > 0.0 {
             self.view_h = frame.rect().h;
             self.view_w = frame.rect().w;
@@ -380,6 +390,8 @@ impl CodeView {
         if ime.focused() {
             ev.save |= self.handle_keys(ui, &ime, cw, lh, text_x);
         }
+        // Nội dung có thể vừa đổi: hàng hiển thị phải khớp trước khi cuộn theo con trỏ / đặt ô bộ gõ.
+        self.layout(ui, cw, self.text_w);
         self.scroll(ui, &frame, &scroll, lh, cw, text_x);
         // Ô gợi ý của bộ gõ mở ngay chỗ con trỏ.
         let v = frame.rect();
@@ -434,8 +446,9 @@ impl CodeView {
 
     /// x (tính từ đầu chữ) của cột `col` trong hàng bắt đầu ở byte `a` của dòng `line`.
     fn x_in(&self, ui: &Ui<'_>, cw: f32, line: usize, a: usize, col: usize) -> f32 {
-        let l = &self.buf.lines[line];
-        let s = &l[a.min(col)..col];
+        let Some(l) = self.buf.lines.get(line) else { return 0.0 };
+        let col = floor_boundary(l, col);
+        let s = &l[floor_boundary(l, a.min(col))..col];
         if s.is_ascii() && !s.contains('\t') {
             s.len() as f32 * cw
         } else {
@@ -446,7 +459,9 @@ impl CodeView {
     /// Vị trí gần x nhất trong hàng `row`.
     fn pos_at(&self, ui: &Ui<'_>, cw: f32, row: usize, x: f32) -> Pos {
         let Some(&(li, a, b)) = self.rows.get(row) else { return self.buf.cur };
-        let l = &self.buf.lines[li];
+        let Some(l) = self.buf.lines.get(li) else { return self.buf.cur };
+        let b = floor_boundary(l, b);
+        let a = floor_boundary(l, a.min(b));
         let bounds: Vec<usize> = l[a..b].char_indices().map(|(i, _)| a + i).chain(std::iter::once(b)).collect();
         let (mut lo, mut hi) = (0usize, bounds.len() - 1);
         while lo < hi {
@@ -474,6 +489,8 @@ impl CodeView {
 
     /// Lên / xuống `n` hàng hiển thị, giữ vị trí x.
     fn vmove(&mut self, ui: &Ui<'_>, cw: f32, n: isize, select: bool) {
+        // Có thể vừa gõ trong cùng khung: tính lại hàng hiển thị cho nội dung mới trước khi dùng.
+        self.layout(ui, cw, self.text_w);
         let row = self.row_of(self.buf.cur);
         let (li, a, _) = self.rows[row];
         let x = match self.want_x {
@@ -818,6 +835,15 @@ impl CodeView {
     }
 }
 
+/// Ranh giới ký tự gần nhất không vượt `at` (cắt chuỗi an toàn khi vị trí lệch giữa chữ có dấu).
+fn floor_boundary(s: &str, at: usize) -> usize {
+    let mut i = at.min(s.len());
+    while !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
 /// Gập một dòng vào bề rộng `max_w`: trả về các khoảng byte (đầu, cuối). Ưu tiên ngắt sau dấu cách; từ dài
 /// hơn cả hàng thì ngắt giữa từ.
 fn wrap_line(ui: &Ui<'_>, font: Font, cw: f32, line: &str, max_w: f32) -> Vec<(usize, usize)> {
@@ -874,6 +900,47 @@ mod tests {
     impl App for Host {
         fn ui(&mut self, ui: &mut Ui<'_>) {
             self.0.show(ui, "modern-dark");
+        }
+    }
+
+    /// Gõ ngẫu nhiên (chữ có dấu, Enter, xoá, phím mũi tên, gập dòng) qua vòng nhập liệu thật: không được panic.
+    #[test]
+    fn random_editing_does_not_panic() {
+        let mut target = Offscreen::new(420.0, 300.0, 1.0).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        let text = "fn main() {\n    // Chú thích tiếng Việt rất dài để gập dòng: xin chào thế giới, đây là một dòng dài\n}\n";
+        let mut app = Host(CodeView::new(text, std::path::Path::new("a.rs"), None));
+        ctx.frame(&mut target, &mut app);
+        ctx.frame(&mut target, &mut app);
+        let words = ["ế", "xin chào ", "đợi", " ", "{", "\t", "ươ", "a", "😀"];
+        let keys = [Key::Enter, Key::Backspace, Key::Delete, Key::Up, Key::Down, Key::Left, Key::Right, Key::PageDown, Key::PageUp, Key::Home, Key::End, Key::WordLeft, Key::WordRight, Key::Undo, Key::Redo];
+        // `BRANCHPAD_FUZZ=seed:số_thao_tác` để chạy nặng hơn.
+        let (mut seed, ops) = std::env::var("BRANCHPAD_FUZZ")
+            .ok()
+            .and_then(|v| v.split_once(':').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))))
+            .unwrap_or((12345u64, 3000usize));
+        let mut rnd = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        for i in 0..ops {
+            match rnd(3) {
+                0 => ctx.input.text = words[rnd(words.len())].to_string(),
+                1 => ctx.input.push_key(keys[rnd(keys.len())]),
+                _ => {
+                    ctx.input.text = words[rnd(words.len())].to_string();
+                    ctx.input.push_key(keys[rnd(keys.len())]);
+                }
+            }
+            ctx.input.shift = rnd(4) == 0;
+            if i % 400 == 0 {
+                app.0.wrap = !app.0.wrap;
+            }
+            ctx.frame(&mut target, &mut app);
+            ctx.input.text.clear();
+            ctx.input.keys.clear();
         }
     }
 

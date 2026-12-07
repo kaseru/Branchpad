@@ -15,7 +15,7 @@ pub struct Workspace {
     settings: Settings,
     /// Repo chờ mở ở khung hình đầu (cần `Waker`).
     pending: Vec<PathBuf>,
-    tabs: Vec<RepoTab>,
+    pub tabs: Vec<RepoTab>,
     active: usize,
     errors: Vec<String>,
 }
@@ -185,5 +185,102 @@ impl App for Workspace {
             }
         }
         let _ = widgets::DEFAULT_ROW_H;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cpui::{Context, Key, Offscreen, Theme};
+
+    /// Cả app không cửa sổ: mở file, bấm vào trình soạn, gõ chữ, Enter, phải vào file.
+    #[test]
+    fn typing_into_editor_end_to_end() {
+        typing(false);
+    }
+
+    /// Như trên, khi panel AI đang mở (ô soạn tin của chat có `autofocus`).
+    #[test]
+    fn typing_into_editor_with_ai_panel() {
+        typing(true);
+    }
+
+    /// Cmd+P: gõ để lọc, ↓ hai lần, Enter mở đúng file thứ ba.
+    #[test]
+    fn quick_open_arrow_keys() {
+        let dir = std::env::temp_dir().join(format!("bp-quick-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::process::Command::new("git").arg("-C").arg(&dir).args(["init", "-q"]).output().unwrap();
+        for f in ["a1.rs", "a2.rs", "a3.rs", "b.txt"] {
+            std::fs::write(dir.join(f), "x").unwrap();
+        }
+        let mut app = Workspace::new(Settings::default(), vec![dir.clone()]);
+        let mut target = Offscreen::new(1440.0, 900.0, 1.0).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        ctx.frame(&mut target, &mut app);
+        app.tabs[0].quick = Some(("a".into(), false));
+        for _ in 0..3 {
+            ctx.frame(&mut target, &mut app);
+        }
+        for _ in 0..2 {
+            ctx.input.push_key(Key::Down);
+            ctx.frame(&mut target, &mut app);
+            ctx.frame(&mut target, &mut app);
+        }
+        assert_eq!(app.tabs[0].quick_sel, 2);
+        ctx.input.push_key(Key::Enter);
+        ctx.frame(&mut target, &mut app);
+        ctx.frame(&mut target, &mut app);
+        let opened = app.tabs[0].editor.active_path().map(|p| p.file_name().unwrap().to_string_lossy().into_owned());
+        assert_eq!(opened.as_deref(), Some("a3.rs"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn typing(agent: bool) {
+        let dir = std::env::temp_dir().join(format!("bp-e2e-{}-{agent}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| std::process::Command::new("git").arg("-C").arg(&dir).args(args).output().unwrap();
+        git(&["init", "-q"]);
+        std::fs::write(dir.join("a.rs"), "fn main() {}\n").unwrap();
+        std::env::set_var("BRANCHPAD_DEMO", "files");
+        std::env::set_var("BRANCHPAD_DEMO_FILE", "a.rs");
+        let mut settings = Settings::default();
+        let key = dir.canonicalize().unwrap();
+        settings.repo_state.insert(key, branchpad_core::settings::RepoState { show_agent: agent, ..Default::default() });
+        let mut app = Workspace::new(settings, vec![dir.clone()]);
+        let mut target = Offscreen::new(1440.0, 900.0, 1.0).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        for _ in 0..4 {
+            ctx.frame(&mut target, &mut app);
+        }
+        let r = app.tabs[0].editor.tabs[0].view.view_rect;
+        assert!(r.w > 0.0, "editor laid out: {r:?}");
+        // Bấm vào giữa dòng đầu.
+        ctx.input.pointer = Some((r.x + 200.0, r.y + 8.0));
+        ctx.input.pressed = true;
+        ctx.input.down = true;
+        ctx.frame(&mut target, &mut app);
+        ctx.input.pressed = false;
+        ctx.input.down = false;
+        ctx.input.released = true;
+        ctx.frame(&mut target, &mut app);
+        ctx.input.released = false;
+        for _ in 0..3 {
+            ctx.frame(&mut target, &mut app);
+        }
+        assert!(app.tabs[0].editor.tabs[0].view.focus, "editor focused after click");
+        ctx.input.text = "xin chào".into();
+        ctx.frame(&mut target, &mut app);
+        ctx.input.text.clear();
+        ctx.frame(&mut target, &mut app);
+        let text = app.tabs[0].editor.tabs[0].view.buf.text();
+        assert!(text.contains("xin chào"), "typed text in buffer: {text:?}");
+        ctx.input.push_key(Key::Enter);
+        ctx.frame(&mut target, &mut app);
+        ctx.frame(&mut target, &mut app);
+        assert!(app.tabs[0].editor.tabs[0].view.buf.lines.len() >= 3, "{:?}", app.tabs[0].editor.tabs[0].view.buf.lines);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

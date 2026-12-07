@@ -172,23 +172,50 @@ impl RepoTab {
         let hits = branchpad_core::fuzzy_filter(&query, &self.all_files, 60);
         let mut open = None;
         let mut enter = false;
+        // ↑ / ↓ chọn dòng: ô nhập một dòng giữ hai phím này, nên đọc phím thô của khung hình.
+        let keys = &ui.input().keys;
+        let (up, down) = (keys.contains(&Key::Up), keys.contains(&Key::Down));
+        let n = hits.len();
+        if !opened {
+            self.quick_sel = 0;
+        }
+        if n > 0 {
+            if down {
+                self.quick_sel = (self.quick_sel + 1) % n;
+            }
+            if up {
+                self.quick_sel = (self.quick_sel + n - 1) % n;
+            }
+        }
+        self.quick_sel = self.quick_sel.min(n.saturating_sub(1));
+        let sel = self.quick_sel;
+        let moved = up || down;
         ui.dialog("quick").children(|ui| {
             ui.column().w(580).gap(8).children(|ui| {
                 ui.text("QUICK OPEN FILE (⌘P)").text_size(XS).font_bold().text_color(p.primary);
-                enter = ui.text_input(&mut query).placeholder(t!("sidebar.files.search")).icon(IconName::Search).autofocus().submitted();
+                let r = ui.text_input(&mut query).placeholder(t!("sidebar.files.search")).icon(IconName::Search).autofocus().response();
+                enter = r.submitted();
+                if r.changed() {
+                    self.quick_sel = 0;
+                }
                 ui.scroll().w_fill().max_h(380).gap(1).children(|ui| {
-                    for &i in &hits {
+                    for (k, &i) in hits.iter().enumerate() {
                         let path = &self.all_files[i];
                         let (name, dir) = crate::sidebar::split_path(path);
                         let (icon, color) = style::file_icon(name);
-                        let r = crate::widgets::row(ui, ("quick", path), style::ROW_H + 3.0, false, &p, |pt, _| {
+                        let picked = k == sel;
+                        let r = crate::widgets::row(ui, ("quick", path), style::ROW_H + 3.0, picked, &p, |pt, _| {
                             let h = pt.size().1;
+                            let (fg, muted) = crate::widgets::row_colors(&p, picked);
                             crate::widgets::icon_v(pt, icon, 8.0, h, 16.0, color);
                             let f = crate::widgets::font().weight(cpui::FontWeight::MEDIUM);
-                            crate::widgets::text_v(pt, f, 32.0, h, name, p.fg);
+                            crate::widgets::text_v(pt, f, 32.0, h, name, fg);
                             let nx = 32.0 + pt.measure(f, name) + 10.0;
-                            crate::widgets::text_v(pt, crate::widgets::font_xs(), nx, h, dir, p.muted);
+                            crate::widgets::text_v(pt, crate::widgets::font_xs(), nx, h, dir, muted);
                         });
+                        if picked && moved {
+                            ui.scroll_into_view(&r.r);
+                        }
                         if r.clicked() {
                             open = Some(path.clone());
                         }
@@ -198,7 +225,7 @@ impl RepoTab {
         });
         let _ = SM;
         if enter {
-            open = open.or_else(|| hits.first().map(|&i| self.all_files[i].clone()));
+            open = open.or_else(|| hits.get(sel).map(|&i| self.all_files[i].clone()));
         }
         if let Some(path) = open {
             ui.close_dialog("quick");

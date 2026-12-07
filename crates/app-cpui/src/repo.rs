@@ -96,6 +96,8 @@ pub struct RepoTab {
     /// Cmd+P: (chữ tìm, đã mở hộp).
     pub quick: Option<(String, bool)>,
     pub all_files: Vec<String>,
+    /// Dòng đang chọn trong Cmd+P (↑ / ↓).
+    pub quick_sel: usize,
     /// Repo cần mở thành tab mới (worktree).
     pub open_requests: Vec<PathBuf>,
     /// Section đang thu gọn ở tab Git.
@@ -158,6 +160,7 @@ impl RepoTab {
             confirm: None,
             quick: None,
             all_files: Vec::new(),
+            quick_sel: 0,
             open_requests: Vec::new(),
             collapsed,
             repo,
@@ -185,6 +188,7 @@ impl RepoTab {
         match std::env::var("BRANCHPAD_DEMO").as_deref() {
             Ok("files") => self.side = SideTab::Files,
             Ok("git") => self.side = SideTab::Commits,
+            Ok("quick") => self.quick = Some(("rs".into(), false)),
             Ok("changes") => {
                 self.side = SideTab::Changes;
                 if let Some(e) = self.status.entries.first() {

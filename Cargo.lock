@@ -921,6 +921,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "branchpad-cpui"
+version = "0.1.0"
+dependencies = [
+ "branchpad-chat",
+ "branchpad-core",
+ "cpui",
+ "serde_json",
+]
+
+[[package]]
 name = "branchpad-git"
 version = "0.1.0"
 

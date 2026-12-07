@@ -1,0 +1,134 @@
+# Plan chuyển giao diện Branchpad từ GPUI sang CPUI
+
+## Mục tiêu
+
+Branchpad chạy hoàn toàn bằng CPUI, đủ tính năng như bản GPUI hiện tại (xem `plans/BRANCHPAD_PLAN.md`), rồi bỏ GPUI.
+Đo bằng: dùng hằng ngày không thiếu tính năng nào so với bản GPUI; bộ nhớ thực lúc rảnh với một repo thấp hơn bản GPUI
+(bản GPUI đang khoảng 50–60 MB); gõ và AI trả lời không tốn CPU hơn bản GPUI (kịch bản đo `BRANCHPAD_BENCH` đã có).
+
+## Ràng buộc chung
+
+- Bản GPUI vẫn là bản dùng hằng ngày cho tới giai đoạn cuối. Bản CPUI là binary riêng `branchpad-cpui` (crate
+  `crates/app-cpui`), không nằm trong `default-members`, không thay `/Applications/Branchpad.app`.
+- Bản CPUI chỉ đọc `settings.json` của Branchpad, không ghi đè (hai bản chạy cùng lúc không giẫm cài đặt của nhau).
+  Lịch sử phiên AI dùng chung định dạng nên được ghi.
+- Dùng lại nguyên các crate `git`, `core`, `agent` và chuỗi giao diện trong `crates/app/locales`. Chỉ sửa chúng khi
+  cần một hàm mới không dính giao diện.
+- Ghim chính xác phiên bản CPUI. Nâng phiên bản là một việc riêng (CPUI còn ở 0.1.x, API đổi giữa các bản).
+- Làm trên nhánh `try/cpui-chat` (worktree `../Branchpad-cpui-chat`). Theo AGENTS.md, chỉ đưa lên `main` khi
+  người dùng đồng ý.
+
+## Không làm
+
+- Không sửa giao diện bản GPUI, trừ phần đo hiệu năng đã có.
+- Không đổi tính năng hay bố cục. Bản CPUI làm lại đúng như bản GPUI. Chỉnh giao diện để sau, khi đã đủ tính năng.
+- Không làm Windows / Linux / điện thoại, dù CPUI chạy được trên đó.
+- Không viết LSP, gợi ý code hay bất cứ thứ gì bản GPUI chưa có.
+
+## Các giai đoạn
+
+### GĐ1 – Khung app
+
+**Việc làm.** Cửa sổ chính với mỗi repo một tab, mở từ dòng lệnh (`branchpad-cpui .`) và mở lại các repo trong cài
+đặt. Bố cục ba cột kéo rộng/hẹp được: trái (Files · Thay đổi · Git), giữa (lịch sử + chi tiết), phải (trình soạn +
+panel AI). Thanh trên có nhánh hiện tại, số commit đi trước/đi sau, Fetch / Pull / Push, lỗi git hiện thành thông
+báo. Sáng/tối theo hệ thống. Chữ trên giao diện lấy từ `crates/app/locales`.
+
+**Cách kiểm tra.** `cargo run --release -p branchpad-cpui -- <repo>` mở đúng repo. Đổi tab repo được. Kéo cột được.
+Fetch trên repo có remote thì không báo lỗi.
+
+### GĐ2 – Cột trái
+
+**Việc làm.**
+- Thay đổi: danh sách staged / unstaged / untracked / xung đột. Stage / bỏ stage / bỏ thay đổi theo file (bỏ thay
+  đổi có hỏi lại). Ô commit, Cmd+Enter để commit, sửa commit cuối (amend). Bấm file thì xem diff ở cột giữa.
+- Files: cây file tải dần, ẩn file trong `.gitignore`, tô màu file đã đổi. Bấm đúp mở ở trình soạn.
+- Git: nhánh local / remote, tag, stash. Bấm đúp nhánh để checkout.
+- Tự cập nhật khi file đổi (watcher của `core`, không polling).
+
+**Cách kiểm tra.** Sửa một file trong repo thì file đó hiện ở Thay đổi trong vòng 1 giây. Stage, commit được. Commit
+mới hiện ở lịch sử. Checkout nhánh khác thì thanh trên đổi theo.
+
+### GĐ3 – Cột giữa: lịch sử và diff
+
+**Việc làm.** Danh sách commit tải dần, chỉ dựng dòng đang hiện, có đồ thị nhánh bên trái và nhãn ref. Ô tìm commit
+theo message / tác giả / hash. Chọn commit thì phần dưới hiện thông tin commit, danh sách file và diff tô màu
+thêm/xoá có số dòng. Diff file đang làm (từ tab Thay đổi), có stage / bỏ stage theo đoạn.
+
+**Cách kiểm tra.** Mở repo Branchpad, cuộn hết lịch sử không giật. Đồ thị khớp với `git log --graph`. Stage một đoạn
+thì `git diff --cached` chỉ có đoạn đó.
+
+### GĐ4 – Panel AI
+
+**Việc làm.** Đưa khung chat của bản thử `crates/chat-cpui` vào cột phải. Cmd+4 ẩn/hiện. Mở lại các phiên đang mở
+của repo. File AI sửa hiện ở tab Thay đổi nhờ watcher.
+
+**Cách kiểm tra.** Gửi một câu cho Claude Haiku trong repo tạm, câu trả lời hiện ra. Chat dài vẫn gõ mượt (kịch bản
+đo `typing`, `stream`).
+
+### GĐ5a – Trình soạn tạm bằng ô nhập nhiều dòng của CPUI
+
+**Việc làm.** Mở nhiều tab file, sửa, Cmd+S lưu, chấm báo chưa lưu, hỏi trước khi đóng tab chưa lưu. Chữ đơn cách,
+chưa tô màu, chưa có số dòng. File lớn hơn 1 MB hoặc file nhị phân thì chỉ báo, không mở.
+
+**Cách kiểm tra.** Mở, sửa, lưu một file; `git diff` thấy đúng thay đổi.
+
+### GĐ5b – Trình soạn thật
+
+**Việc làm.** Tự viết bộ soạn trên vùng vẽ riêng của CPUI (có sẵn đo chữ cho editor): số dòng, tô màu bằng
+tree-sitter (cùng danh sách ngôn ngữ như bản GPUI), tìm/thay trong file, đến dòng (Ctrl+G), bật/tắt chú thích
+(Cmd+/), thụt lề tự động, gập code, lề trái đánh dấu dòng thêm/sửa/xoá so với git, tự tải lại khi file đổi từ app
+khác. Mở file 10.000 dòng vẫn cuộn mượt.
+
+**Cách kiểm tra.** Mở `crates/app/src/repo_view/agent.rs` (khoảng 3.000 dòng): tô màu đúng, cuộn hết file không
+giật, gõ không trễ.
+
+### GĐ6 – Các phần còn lại
+
+**Việc làm.** Cmd+P mở file nhanh. Cmd+Shift+F tìm chữ trong cả thư mục. Menu chuột phải commit (checkout, tạo
+nhánh/tag, cherry-pick, revert, reset, tạo patch, copy hash). Merge, rebase, rebase tương tác, xử lý xung đột,
+blame, lịch sử từng file, worktree, màn Cài đặt, đủ phím tắt như README.
+
+**Cách kiểm tra.** Đi hết bảng phím tắt trong README trên bản CPUI, phím nào cũng chạy.
+
+### GĐ7 – 👤 Người làm: dùng thử và đo trên máy Retina
+
+**Việc làm.** Dùng bản CPUI hằng ngày ít nhất một tuần, ghi lại chỗ thiếu hoặc lỗi. Chạy các kịch bản
+`BRANCHPAD_BENCH` của cả hai bản trên một MacBook Retina.
+
+**Cách kiểm tra.** Danh sách lỗi đã sửa hết. Khi cuộn trên máy Retina, bản CPUI không tốn CPU quá 1,5 lần bản GPUI.
+
+### GĐ8 – Đổi hẳn
+
+**Việc làm.** Bản CPUI thành binary `branchpad` và `Branchpad.app`, `scripts/release-macos.sh` build bản này. Xoá
+crate app GPUI, `vendor/gpui`, `vendor/gpui-component`, bản thử `crates/chat-cpui` và phần đo trong bản GPUI.
+
+**Cách kiểm tra.** `scripts/release-macos.sh` cài và mở được app. Cài đặt cũ vẫn đọc được.
+
+## Rủi ro / câu hỏi còn mở
+
+- Trình soạn (GĐ5b) là phần nặng nhất, khoảng một nửa khối lượng. Nếu không đạt độ mượt thì dừng ở GĐ5a và cân nhắc
+  lại việc đổi.
+- Trên máy Retina, khi cuộn CPUI có thể tốn CPU hơn GPUI (đo trên máy 1× thì ngang nhau). GĐ7 sẽ trả lời.
+- CPUI mới ra, gần như một người viết. Nếu dự án dừng thì phải tự giữ bản vá như đang làm với GPUI.
+- CPUI 0.1.4 chưa có cách bắt phím trước ô nhập (`take_key` mới ở bản chưa phát hành), và trả kích thước 0 cho chính
+  vùng cuộn. Cả hai đã có cách vòng trong bản thử.
+
+## Đã làm
+
+- Bản thử khung chat `crates/chat-cpui` (nay là thư viện, dùng làm panel AI), ảo hoá chat dài, kịch bản đo chung
+  `BRANCHPAD_BENCH`.
+- GĐ1, bản đầu: `crates/app-cpui` (binary `branchpad-cpui`). Có tab repo, mở bằng Cmd+O / dòng lệnh / cài đặt, bố
+  cục bốn cột kéo được (cột sau luôn còn chỗ), thanh trên có Fetch / Pull / Push chạy nền, thông báo lỗi, phím tắt
+  như README. Đóng gói: `scripts/bundle-cpui-macos.sh` ra `target/release/Branchpad CPUI.app` (không cài vào
+  /Applications).
+- GĐ2, bản đầu: Thay đổi (stage / bỏ stage / bỏ thay đổi theo file có hỏi lại, stage tất cả, commit, amend,
+  Cmd+Enter), Files (cây tải dần, tô màu trạng thái), Git (nhánh, remote, tag, stash; bấm đúp nhánh để checkout). Tự
+  cập nhật qua watcher.
+  Chưa có: menu chuột phải, tạo / xoá / đổi tên nhánh, tag, remote, worktree, chọn nhiều file.
+- GĐ3, bản đầu: lịch sử tải dần có đồ thị và nhãn ref, tìm commit, chi tiết commit + file + diff, diff file đang làm
+  có stage / bỏ stage theo đoạn. Chưa có: menu chuột phải commit, bỏ đoạn (discard hunk), lịch sử file, blame.
+- GĐ4: panel AI ở cột phải, Cmd+4, chữ dùng key `agent.*` chung. Chưa có: đính kèm ảnh, trích dẫn, hạn mức gói.
+- GĐ5a: xem file chữ đơn cách có số dòng, Sửa / Lưu (Cmd+S) / Đóng (Cmd+W, hỏi khi chưa lưu), tự tải lại khi file
+  đổi trên đĩa.
+- Đo nhanh (repo Branchpad + một repo nhỏ, máy 1×): bộ nhớ thực 26,6 MB, file chạy 4,8 MB.

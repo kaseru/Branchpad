@@ -1,0 +1,89 @@
+//! Branchpad giao diện CPUI: git như Fork + soạn file, cho macOS. Đang chuyển từ bản GPUI
+//! (`crates/app`), xem `plans/CPUI_MIGRATION_PLAN.md`.
+//!
+//! Dùng: `branchpad-cpui [thư mục repo...]`; không có tham số thì mở lại các repo trong cài đặt.
+
+// Chữ trên giao diện dùng chung với bản GPUI (`crates/app/locales`).
+#[path = "../../app/src/i18n.rs"]
+pub mod i18n;
+
+mod detail;
+mod editor;
+mod history;
+mod jobs;
+mod repo;
+mod sidebar;
+mod workspace;
+
+use std::path::PathBuf;
+
+use cpui::{Keymap, Options};
+
+cpui::actions! {
+    /// Lệnh có phím tắt / nút / menu.
+    pub enum Command {
+        OpenFolder = "open_folder",
+        CloseRepo = "close_repo",
+        NextRepo = "next_repo",
+        PrevRepo = "prev_repo",
+        Refresh = "refresh",
+        Fetch = "fetch",
+        Pull = "pull",
+        Push = "push",
+        StageAll = "stage_all",
+        UnstageAll = "unstage_all",
+        Save = "save",
+        CloseTab = "close_tab",
+        ToggleEditor = "toggle_editor",
+        ToggleCenter = "toggle_center",
+        ToggleAgent = "toggle_agent",
+        FilesTab = "files_tab",
+        ChangesTab = "changes_tab",
+        GitTab = "git_tab",
+    }
+}
+
+/// Phím tắt giống bản GPUI (README).
+fn keymap() -> Keymap {
+    Keymap::new()
+        .bind("mod-o", Command::OpenFolder)
+        .bind("mod-shift-w", Command::CloseRepo)
+        .bind("mod-alt-right", Command::NextRepo)
+        .bind("mod-alt-left", Command::PrevRepo)
+        .bind("mod-r", Command::Refresh)
+        .bind("mod-alt-f", Command::Fetch)
+        .bind("mod-shift-p", Command::Pull)
+        .bind("mod-shift-u", Command::Push)
+        .bind("mod-shift-a", Command::StageAll)
+        .bind("mod-shift-z", Command::UnstageAll)
+        .bind("mod-s", Command::Save)
+        .bind("mod-w", Command::CloseTab)
+        .bind("mod-alt-b", Command::ToggleEditor)
+        .bind("mod-alt-h", Command::ToggleCenter)
+        .bind("mod-4", Command::ToggleAgent)
+        .bind("mod-1", Command::FilesTab)
+        .bind("mod-2", Command::ChangesTab)
+        .bind("mod-3", Command::GitTab)
+}
+
+fn main() -> Result<(), cpui::Error> {
+    // `--snapshot out.png [--dark]`: vẽ cửa sổ 1440×900 không cần màn hình rồi ghi PNG (soát giao diện).
+    let mut args = std::env::args_os().skip(1);
+    let (mut paths, mut snap, mut dark) = (Vec::new(), None, false);
+    while let Some(a) = args.next() {
+        match a.to_str() {
+            Some("--snapshot") => snap = args.next().map(PathBuf::from),
+            Some("--dark") => dark = true,
+            _ => paths.push(PathBuf::from(a)),
+        }
+    }
+    let mut app = workspace::Workspace::new(paths);
+    if let Some(out) = snap {
+        return branchpad_chat::snapshot::render(&mut app, 1440.0, 900.0, dark, &out, |_| false).map_err(|e| {
+            eprintln!("branchpad-cpui: {e}");
+            std::process::exit(1)
+        });
+    }
+    let options = Options::new("Branchpad").size(1440, 900).min_size(900, 560).keymap(keymap());
+    cpui::run(options, app)
+}

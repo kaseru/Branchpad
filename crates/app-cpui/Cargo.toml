@@ -1,0 +1,19 @@
+[package]
+name = "branchpad-cpui"
+description = "Branchpad giao diện CPUI (đang chuyển từ GPUI, xem plans/CPUI_MIGRATION_PLAN.md)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "branchpad-cpui"
+path = "src/main.rs"
+
+[dependencies]
+branchpad-core.workspace = true
+# Cho `i18n.rs` dùng chung với bản GPUI.
+serde_json.workspace = true
+branchpad-chat = { path = "../chat-cpui" }
+# Ghim chính xác: CPUI 0.1.x còn đổi API giữa các bản.
+cpui = "=0.1.4"

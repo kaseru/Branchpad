@@ -151,7 +151,7 @@ impl Session {
             AgentEvent::PermissionRequest { id, tool, detail, input } => {
                 if self.always_allow.contains(&tool) {
                     if let Some(Err(e)) = self.run.as_ref().map(|r| r.respond_permission(&id, true, &input)) {
-                        self.items.push(Item::Error(format!("Không gửi được câu trả lời: {e}")));
+                        self.items.push(Item::Error(crate::t!("agent.permission.send_failed", e = e)));
                     }
                 } else {
                     let detail = rel_display(&detail, &run_dir, repo);
@@ -177,7 +177,7 @@ impl Session {
                         Item::Tool { state: state @ ToolState::Running, summary, .. } => {
                             *state = ToolState::Failed;
                             if summary.is_empty() {
-                                *summary = "Chưa xong khi hết lượt".into();
+                                *summary = crate::t!("agent.tool.unfinished").into();
                             }
                         }
                         _ => {}
@@ -193,14 +193,12 @@ impl Session {
                     .filter(|i| matches!(i, Item::Tool { kind: ToolKind::Command, state: ToolState::Failed, .. }))
                     .count();
                 if ok && !replied && !stopped {
-                    self.items.push(Item::Warning("AI không trả lời bằng chữ trong lượt này.".into()));
+                    self.items.push(Item::Warning(crate::t!("agent.warning.no_reply").into()));
                 }
                 if failed > 0 && !stopped && !allow_shell {
-                    self.items.push(Item::Warning(format!(
-                        "{failed} lệnh shell bị từ chối hoặc lỗi. Bật \"Cho chạy lệnh shell\" trong Cài đặt nếu cần."
-                    )));
+                    self.items.push(Item::Warning(crate::t!("agent.warning.failed_steps", n = failed)));
                 }
-                let mut parts = vec![if stopped { "Đã dừng" } else if ok { "Xong" } else { "Lỗi" }.to_string()];
+                let mut parts = vec![if stopped { crate::t!("agent.status.stopped") } else if ok { crate::t!("agent.status.done") } else { crate::t!("agent.status.failed") }.to_string()];
                 if let Some(c) = cost_usd {
                     parts.push(format!("${c:.2}"));
                 }
@@ -208,10 +206,10 @@ impl Session {
                     parts.push(pretty_model(m));
                 }
                 if let Some(n) = tokens {
-                    parts.push(format!("{} token", format_tokens(n)));
+                    parts.push(crate::t!("agent.status.tokens", n = format_tokens(n)));
                 }
                 if !self.changed.is_empty() {
-                    parts.push(format!("{} file", self.changed.len()));
+                    parts.push(crate::t!("agent.status.files", n = self.changed.len()));
                 }
                 self.items.push(Item::TurnEnd { ok: ok && !stopped, text: parts.join("  ·  ") });
                 return true;
@@ -431,7 +429,7 @@ mod tests {
         let done = s.apply(AgentEvent::Finished { ok: true, summary: String::new(), cost_usd: Some(0.5), tokens: Some(1500) }, repo, false);
         assert!(done);
         assert!(matches!(&s.items[2], Item::Tool { detail, state: ToolState::Failed, .. } if detail == "a.rs"));
-        assert!(matches!(s.items.last(), Some(Item::TurnEnd { ok: true, text }) if text == "Xong  ·  $0.50  ·  1.5k token"));
+        assert!(matches!(s.items.last(), Some(Item::TurnEnd { ok: true, text }) if text == "Done  ·  $0.50  ·  1.5k tokens"));
     }
 
     #[test]

@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
-members = ["crates/git", "crates/core", "crates/agent", "crates/app"]
+members = ["crates/git", "crates/core", "crates/agent", "crates/app", "crates/chat-cpui"]
+# `cargo build` không kèm bản thử CPUI; build riêng bằng `-p branchpad-chat`.
+default-members = ["crates/git", "crates/core", "crates/agent", "crates/app"]
 # Bản gpui-component vá riêng (chọn chữ trong TextView), xem vendor/gpui-component/BRANCHPAD.md
 exclude = ["vendor"]
 

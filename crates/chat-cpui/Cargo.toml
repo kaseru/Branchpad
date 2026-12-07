@@ -1,0 +1,18 @@
+[package]
+name = "branchpad-chat"
+description = "Bản thử: khung chat AI của Branchpad viết lại bằng CPUI (vẽ bằng CPU), chạy thành cửa sổ riêng"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "branchpad-chat"
+path = "src/main.rs"
+
+[dependencies]
+branchpad-agent.workspace = true
+branchpad-core.workspace = true
+serde_json.workspace = true
+# Ghim chính xác: CPUI mới ra (0.1.x), API còn đổi giữa các bản.
+cpui = "=0.1.4"

@@ -1,0 +1,432 @@
+//! Dữ liệu một phiên chat và cách xử lý sự kiện của CLI. Không phụ thuộc giao diện: giống logic
+//! trong `crates/app/src/repo_view/agent.rs`, rút gọn cho bản thử.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
+
+use branchpad_agent::{AgentEvent, AgentRun, CliKind, ToolKind};
+use branchpad_core::agent_history::{HistoryItem, SessionRecord};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ToolState {
+    Running,
+    Ok,
+    Failed,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PermState {
+    Pending,
+    Allowed,
+    Denied,
+    Expired,
+}
+
+pub enum Item {
+    User(String),
+    Text(String),
+    Thinking(String),
+    Tool { id: String, kind: ToolKind, name: String, detail: String, state: ToolState, summary: String },
+    File(String),
+    Warning(String),
+    Error(String),
+    TurnEnd { ok: bool, text: String },
+    Permission { id: String, tool: String, detail: String, input: serde_json::Value, state: PermState },
+}
+
+impl Item {
+    /// Bước làm việc (gom vào nhóm thu gọn), không phải kết quả.
+    pub fn is_work(&self) -> bool {
+        matches!(self, Item::Thinking(_) | Item::Tool { .. } | Item::File(_))
+    }
+}
+
+pub struct Session {
+    pub id: u64,
+    pub cli: CliKind,
+    pub title: String,
+    pub items: Vec<Item>,
+    pub run: Option<AgentRun>,
+    /// Sự kiện của lần chạy hiện tại (đọc mỗi khung hình; thread nền gọi `Waker::wake`).
+    pub events: Option<Receiver<AgentEvent>>,
+    pub cli_session: Option<String>,
+    pub run_dir: PathBuf,
+    pub changed: BTreeSet<PathBuf>,
+    pub stopping: bool,
+    pub always_allow: BTreeSet<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub run_model: Option<String>,
+    pub record_id: String,
+    pub created: i64,
+    pub queued: Vec<String>,
+    /// Số lượt cuối đang dựng (chat dài không dựng hết mỗi khung hình).
+    pub shown_turns: usize,
+}
+
+impl Session {
+    pub fn new(id: u64, cli: CliKind) -> Self {
+        Self {
+            id,
+            cli,
+            title: String::new(),
+            items: Vec::new(),
+            run: None,
+            events: None,
+            cli_session: None,
+            run_dir: PathBuf::new(),
+            changed: BTreeSet::new(),
+            stopping: false,
+            always_allow: BTreeSet::new(),
+            model: None,
+            effort: None,
+            run_model: None,
+            record_id: new_record_id(id),
+            created: branchpad_core::now_unix(),
+            queued: Vec::new(),
+            shown_turns: crate::TURNS_STEP,
+        }
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.run.is_some()
+    }
+
+    pub fn is_blank(&self) -> bool {
+        self.items.is_empty() && !self.is_running()
+    }
+
+    /// Xử lý một sự kiện. Trả về `true` khi lượt vừa xong (cần lưu lịch sử / gửi tin chờ).
+    pub fn apply(&mut self, ev: AgentEvent, repo: &Path, allow_shell: bool) -> bool {
+        let run_dir = self.run_dir.clone();
+        match ev {
+            AgentEvent::Started { session_id } => {
+                self.cli_session = Some(session_id);
+            }
+            AgentEvent::Model(m) => self.run_model = Some(m),
+            AgentEvent::Text(t) => self.items.push(Item::Text(t)),
+            AgentEvent::Thinking(t) => self.items.push(Item::Thinking(t)),
+            AgentEvent::ToolStart { id, kind, name, detail } => {
+                let detail = rel_display(&detail, &run_dir, repo);
+                self.items.push(Item::Tool { id, kind, name, detail, state: ToolState::Running, summary: String::new() });
+            }
+            AgentEvent::ToolDone { id, ok, summary } => {
+                if let Some(Item::Tool { state, summary: sm, .. }) =
+                    self.items.iter_mut().rev().find(|i| matches!(i, Item::Tool { id: tid, .. } if *tid == id))
+                {
+                    *state = if ok { ToolState::Ok } else { ToolState::Failed };
+                    *sm = summary;
+                }
+            }
+            AgentEvent::FileChanged(p) => {
+                let abs = if p.is_absolute() { p } else { run_dir.join(p) };
+                if self.changed.insert(abs.clone()) {
+                    self.items.push(Item::File(rel_display(&abs.to_string_lossy(), &run_dir, repo)));
+                }
+            }
+            AgentEvent::Error(e) => self.items.push(Item::Error(e)),
+            AgentEvent::PermissionRequest { id, tool, detail, input } => {
+                if self.always_allow.contains(&tool) {
+                    if let Some(Err(e)) = self.run.as_ref().map(|r| r.respond_permission(&id, true, &input)) {
+                        self.items.push(Item::Error(format!("Không gửi được câu trả lời: {e}")));
+                    }
+                } else {
+                    let detail = rel_display(&detail, &run_dir, repo);
+                    self.items.push(Item::Permission { id, tool, detail, input, state: PermState::Pending });
+                }
+            }
+            AgentEvent::PermissionCancelled { id } => {
+                for item in &mut self.items {
+                    if let Item::Permission { id: pid, state: state @ PermState::Pending, .. } = item {
+                        if *pid == id {
+                            *state = PermState::Expired;
+                        }
+                    }
+                }
+            }
+            AgentEvent::Finished { ok, summary, cost_usd, tokens } => {
+                self.run = None;
+                self.events = None;
+                let stopped = std::mem::take(&mut self.stopping);
+                for item in &mut self.items {
+                    match item {
+                        Item::Permission { state: state @ PermState::Pending, .. } => *state = PermState::Expired,
+                        Item::Tool { state: state @ ToolState::Running, summary, .. } => {
+                            *state = ToolState::Failed;
+                            if summary.is_empty() {
+                                *summary = "Chưa xong khi hết lượt".into();
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if !ok && !stopped && !summary.trim().is_empty() {
+                    self.items.push(Item::Error(summary));
+                }
+                let turn = self.items.iter().rposition(|i| matches!(i, Item::User(_))).map_or(0, |i| i + 1);
+                let replied = self.items[turn..].iter().any(|i| matches!(i, Item::Text(_)));
+                let failed = self.items[turn..]
+                    .iter()
+                    .filter(|i| matches!(i, Item::Tool { kind: ToolKind::Command, state: ToolState::Failed, .. }))
+                    .count();
+                if ok && !replied && !stopped {
+                    self.items.push(Item::Warning("AI không trả lời bằng chữ trong lượt này.".into()));
+                }
+                if failed > 0 && !stopped && !allow_shell {
+                    self.items.push(Item::Warning(format!(
+                        "{failed} lệnh shell bị từ chối hoặc lỗi. Bật \"Cho chạy lệnh shell\" trong Cài đặt nếu cần."
+                    )));
+                }
+                let mut parts = vec![if stopped { "Đã dừng" } else if ok { "Xong" } else { "Lỗi" }.to_string()];
+                if let Some(c) = cost_usd {
+                    parts.push(format!("${c:.2}"));
+                }
+                if let Some(m) = self.run_model.as_deref().filter(|m| !m.trim().is_empty()) {
+                    parts.push(pretty_model(m));
+                }
+                if let Some(n) = tokens {
+                    parts.push(format!("{} token", format_tokens(n)));
+                }
+                if !self.changed.is_empty() {
+                    parts.push(format!("{} file", self.changed.len()));
+                }
+                self.items.push(Item::TurnEnd { ok: ok && !stopped, text: parts.join("  ·  ") });
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn to_record(&self) -> SessionRecord {
+        SessionRecord {
+            id: self.record_id.clone(),
+            cli: self.cli.id().to_string(),
+            title: self.title.clone(),
+            cli_session: self.cli_session.clone(),
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+            run_dir: self.run_dir.clone(),
+            created: self.created,
+            updated: branchpad_core::now_unix(),
+            items: self.items.iter().map(to_history).collect(),
+        }
+    }
+
+    pub fn from_record(id: u64, r: SessionRecord) -> Self {
+        let mut s = Session::new(id, CliKind::from_id(&r.cli).unwrap_or_default());
+        s.title = r.title;
+        s.cli_session = r.cli_session;
+        s.model = r.model;
+        s.effort = r.effort;
+        s.run_dir = r.run_dir;
+        s.record_id = r.id;
+        s.created = r.created;
+        s.items = r.items.into_iter().map(from_history).collect();
+        s
+    }
+}
+
+fn new_record_id(id: u64) -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    format!("{nanos:x}-{id}")
+}
+
+// Chép từ `crates/app/src/repo_view/agent.rs` (bản thử không phụ thuộc crate app).
+/// Tên model dễ đọc từ mã CLI báo: `claude-opus-5-5` → "Claude Opus 5.5",
+/// `claude-3-5-sonnet-20241022` → "Claude Sonnet 3.5", `claude-opus-4-8[1m]` → "Claude Opus 4.8 (1M)",
+/// `opus` → "Opus", `gpt-5.1-codex` → "GPT-5.1-Codex". Tên đã có chữ hoa / dấu cách (agy) giữ nguyên.
+pub fn pretty_model(id: &str) -> String {
+    let id = id.trim();
+    if id.chars().any(|c| c.is_uppercase() || c == ' ') {
+        return id.to_string();
+    }
+    let (base, ctx) = match id.split_once('[') {
+        Some((b, rest)) => (b, Some(rest.trim_end_matches(']').to_uppercase())),
+        None => (id, None),
+    };
+    let cap = |w: &str| {
+        let mut c = w.chars();
+        c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+    };
+    let is_num = |p: &str| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit());
+    let name = if let Some(rest) = base.strip_prefix("claude-") {
+        // Bỏ đuôi ngày (8 chữ số); chữ thành tên dòng model, số ghép lại thành phiên bản.
+        let parts: Vec<&str> = rest.split('-').filter(|p| !(p.len() == 8 && is_num(p))).collect();
+        let words: Vec<String> = parts.iter().filter(|p| !is_num(p)).map(|p| cap(p)).collect();
+        let version = parts.iter().filter(|p| is_num(p)).copied().collect::<Vec<_>>().join(".");
+        let mut n = String::from("Claude");
+        for w in &words {
+            n.push(' ');
+            n.push_str(w);
+        }
+        if !version.is_empty() {
+            n.push(' ');
+            n.push_str(&version);
+        }
+        n
+    } else if let Some(rest) = base.strip_prefix("gpt-") {
+        let tail: Vec<String> = rest.split('-').map(|p| cap(p)).collect();
+        format!("GPT-{}", tail.join("-"))
+    } else {
+        base.split('-').map(|p| cap(p)).collect::<Vec<_>>().join(" ")
+    };
+    match ctx {
+        Some(c) if !c.is_empty() => format!("{name} ({c})"),
+        _ => name,
+    }
+}
+
+/// 1234 → "1.2k".
+pub fn format_tokens(n: u64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1}M", n as f64 / 1_000_000.)
+    } else if n >= 1_000 {
+        format!("{:.1}k", n as f64 / 1_000.)
+    } else {
+        n.to_string()
+    }
+}
+
+/// Đường dẫn trong thư mục chạy / repo thì hiện dạng tương đối.
+fn rel_display(text: &str, run_dir: &Path, repo: &Path) -> String {
+    for base in [run_dir, repo] {
+        if base.as_os_str().is_empty() {
+            continue;
+        }
+        let prefix = format!("{}/", base.to_string_lossy().trim_end_matches('/'));
+        if text.contains(&prefix) {
+            return text.replace(&prefix, "");
+        }
+    }
+    text.to_string()
+}
+
+fn tool_kind_id(kind: ToolKind) -> &'static str {
+    match kind {
+        ToolKind::Read => "read",
+        ToolKind::Edit => "edit",
+        ToolKind::Command => "command",
+        ToolKind::Search => "search",
+        ToolKind::Web => "web",
+        ToolKind::Other => "other",
+    }
+}
+
+fn tool_kind_from_id(id: &str) -> ToolKind {
+    match id {
+        "read" => ToolKind::Read,
+        "edit" => ToolKind::Edit,
+        "command" => ToolKind::Command,
+        "search" => ToolKind::Search,
+        "web" => ToolKind::Web,
+        _ => ToolKind::Other,
+    }
+}
+
+fn to_history(item: &Item) -> HistoryItem {
+    match item {
+        Item::User(t) => HistoryItem::User { text: t.clone() },
+        Item::Text(t) => HistoryItem::Text { text: t.clone() },
+        Item::Thinking(t) => HistoryItem::Thinking { text: t.clone() },
+        Item::Tool { kind, name, detail, state, summary, .. } => HistoryItem::Tool {
+            kind: tool_kind_id(*kind).into(),
+            name: name.clone(),
+            detail: detail.clone(),
+            ok: match state {
+                ToolState::Running => None,
+                ToolState::Ok => Some(true),
+                ToolState::Failed => Some(false),
+            },
+            summary: summary.clone(),
+        },
+        Item::File(p) => HistoryItem::File { path: p.clone() },
+        Item::Warning(t) => HistoryItem::Warning { text: t.clone() },
+        Item::Error(t) => HistoryItem::Error { text: t.clone() },
+        Item::TurnEnd { ok, text } => HistoryItem::TurnEnd { ok: *ok, text: text.clone() },
+        Item::Permission { tool, detail, state, .. } => HistoryItem::Permission {
+            tool: tool.clone(),
+            detail: detail.clone(),
+            decision: match state {
+                PermState::Allowed => "allowed",
+                PermState::Denied => "denied",
+                PermState::Pending | PermState::Expired => "expired",
+            }
+            .into(),
+        },
+    }
+}
+
+fn from_history(item: HistoryItem) -> Item {
+    match item {
+        HistoryItem::User { text } => Item::User(text),
+        HistoryItem::Text { text } => Item::Text(text),
+        HistoryItem::Thinking { text } => Item::Thinking(text),
+        HistoryItem::Tool { kind, name, detail, ok, summary } => Item::Tool {
+            id: String::new(),
+            kind: tool_kind_from_id(&kind),
+            name,
+            detail,
+            state: if ok == Some(true) { ToolState::Ok } else { ToolState::Failed },
+            summary,
+        },
+        HistoryItem::File { path } => Item::File(path),
+        HistoryItem::Warning { text } => Item::Warning(text),
+        HistoryItem::Error { text } => Item::Error(text),
+        HistoryItem::TurnEnd { ok, text } => Item::TurnEnd { ok, text },
+        HistoryItem::Permission { tool, detail, decision } => Item::Permission {
+            id: String::new(),
+            tool,
+            detail,
+            input: serde_json::Value::Null,
+            state: match decision.as_str() {
+                "allowed" => PermState::Allowed,
+                "denied" => PermState::Denied,
+                _ => PermState::Expired,
+            },
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finished_turn_summarises() {
+        let mut s = Session::new(0, CliKind::Claude);
+        s.items.push(Item::User("hi".into()));
+        let repo = Path::new("/r");
+        s.apply(AgentEvent::Text("xin chào".into()), repo, false);
+        s.apply(
+            AgentEvent::ToolStart { id: "1".into(), kind: ToolKind::Read, name: "Read".into(), detail: "/r/a.rs".into() },
+            repo,
+            false,
+        );
+        let done = s.apply(AgentEvent::Finished { ok: true, summary: String::new(), cost_usd: Some(0.5), tokens: Some(1500) }, repo, false);
+        assert!(done);
+        assert!(matches!(&s.items[2], Item::Tool { detail, state: ToolState::Failed, .. } if detail == "a.rs"));
+        assert!(matches!(s.items.last(), Some(Item::TurnEnd { ok: true, text }) if text == "Xong  ·  $0.50  ·  1.5k token"));
+    }
+
+    #[test]
+    fn model_names() {
+        assert_eq!(pretty_model("claude-haiku-5-5"), "Claude Haiku 5.5");
+        assert_eq!(pretty_model("claude-opus-4-8[1m]"), "Claude Opus 4.8 (1M)");
+        assert_eq!(pretty_model("gpt-5.1-codex"), "GPT-5.1-Codex");
+    }
+
+    #[test]
+    fn history_round_trip() {
+        let mut s = Session::new(3, CliKind::Codex);
+        s.title = "t".into();
+        s.items.push(Item::User("u".into()));
+        s.items.push(Item::TurnEnd { ok: true, text: "Xong".into() });
+        let back = Session::from_record(9, s.to_record());
+        assert_eq!(back.cli, CliKind::Codex);
+        assert_eq!(back.items.len(), 2);
+    }
+}

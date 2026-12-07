@@ -272,11 +272,17 @@ impl Workspace {
         let inset = ui.title_bar_insets().left.max(78.0);
         let mut select = None;
         let mut close = None;
+        // Repo có AI đang chạy: vòng xoay ở chỗ chấm báo, cần vẽ lại liên tục cho nó quay.
+        let spin = branchpad_chat::icons::spin_angle();
+        if self.tabs.iter().any(|t| t.ai_running()) {
+            ui.request_repaint_after(std::time::Duration::from_millis(33));
+        }
         ui.row().w_fill().h(BAR_H).pl(inset).items_center().bg(p.tab_bar).drag_window().children(|ui| {
             for (i, tab) in self.tabs.iter().enumerate() {
                 let active = i == self.active;
                 let name = tab.name().to_string();
                 let unread = tab.unread;
+                let running = tab.ai_running().then(|| if tab.ai_waiting() { p.warning } else { p.primary });
                 let w = 24.0 + 12.0 + 8.0 + name.chars().count() as f32 * 7.2 + 30.0;
                 let r = ui.key(tab.workdir(), |ui| {
                     ui.canvas(w.min(240.0), BAR_H).paint(|pt| {
@@ -292,7 +298,11 @@ impl Workspace {
                         text_v(pt, f, 32.0, h, &label, fg);
                         text_v(pt, font_xs(), w - 22.0, h, "×", p.muted);
                         // Chấm báo AI xong (bản GPUI: 9 px, xanh #2BFF6E / đỏ #FF3B47, viền trắng).
-                        if let Some(ok) = unread {
+                        // AI chưa xong: vòng xoay cùng chỗ chấm (cam khi đang chờ cấp quyền), dễ tìm repo đang chạy.
+                        if let Some(c) = running {
+                            pt.rounded(Rect::new(16.0, 2.0, 14.0, 14.0), 7.0, if active { p.tab_active } else { p.tab_bar });
+                            branchpad_chat::icons::spinner(pt, Rect::new(17.0, 3.0, 12.0, 12.0), spin, c);
+                        } else if let Some(ok) = unread {
                             let c = cpui::Color::hex(if ok { 0x2bff6e } else { 0xff3b47 });
                             pt.rounded(Rect::new(18.0, 4.0, 10.0, 10.0), 5.0, cpui::Color::hex(0xffffff).alpha(0.85));
                             pt.rounded(Rect::new(19.0, 5.0, 8.0, 8.0), 4.0, c);

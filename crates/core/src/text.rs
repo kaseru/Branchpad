@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-/// Tên ngôn ngữ cho bộ tô màu tree-sitter của gpui-component.
+/// Tên ngôn ngữ cho bộ tô màu tree-sitter.
 pub fn language_for(path: &Path) -> &'static str {
     let name = path
         .file_name()

@@ -1,9 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["crates/git", "crates/core", "crates/agent", "crates/app", "crates/chat-cpui", "crates/app-cpui"]
-# `cargo build` không kèm các bản CPUI; build riêng bằng `-p branchpad-cpui` / `-p branchpad-chat`.
-default-members = ["crates/git", "crates/core", "crates/agent", "crates/app"]
-# Bản gpui-component vá riêng (chọn chữ trong TextView), xem vendor/gpui-component/BRANCHPAD.md
+members = ["crates/git", "crates/core", "crates/agent", "crates/app", "crates/chat-cpui"]
+# Bản cpui vá riêng, xem vendor/cpui/BRANCHPAD.md
 exclude = ["vendor"]
 
 [workspace.package]
@@ -15,10 +13,6 @@ license = "MIT"
 branchpad-git = { path = "crates/git" }
 branchpad-core = { path = "crates/core" }
 branchpad-agent = { path = "crates/agent" }
-# UI: GPUI (Zed) + gpui-component (Longbridge). Ghim phiên bản chính xác.
-gpui = "=0.2.2"
-gpui-component = { version = "=0.4.0", features = ["tree-sitter-languages"] }
-gpui-component-assets = "=0.4.0"
 anyhow = "1"
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }
@@ -39,10 +33,6 @@ panic = "abort"
 [profile.dev.package."*"]
 opt-level = 2
 
-# gpui-component 0.4.0 vá: TextView bấm đúp chọn từ, bấm ba lần chọn đoạn, kéo chọn từ lề ngoài chữ.
-# gpui 0.2.2 vá: xuống dòng không cắt giữa chữ tiếng Việt (xem vendor/gpui/BRANCHPAD.md).
 [patch.crates-io]
-gpui-component = { path = "vendor/gpui-component" }
-gpui = { path = "vendor/gpui" }
 # cpui 0.1.4 vá: giới hạn frame / giây (xem vendor/cpui/BRANCHPAD.md).
 cpui = { path = "vendor/cpui" }

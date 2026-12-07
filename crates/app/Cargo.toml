@@ -1,39 +1,37 @@
 [package]
 name = "branchpad"
-description = "Branchpad – git như Fork, soạn file như VSCode, cho macOS"
+description = "Branchpad: app git cho macOS, giao diện CPUI"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [[bin]]
 name = "branchpad"
 path = "src/main.rs"
 
 [dependencies]
-branchpad-git.workspace = true
 branchpad-core.workspace = true
-branchpad-agent.workspace = true
-gpui.workspace = true
-gpui-component.workspace = true
-gpui-component-assets.workspace = true
-anyhow.workspace = true
-futures.workspace = true
+# Cho `i18n.rs` (đọc file chữ JSON trong `locales/`).
 serde_json.workspace = true
-regex = "1"
-
-# macOS: bật/tắt kéo cửa sổ khi chuột ở trên tab repo (gpui đã kéo theo hai crate này).
-[target.'cfg(target_os = "macos")'.dependencies]
-objc = "0.2"
-raw-window-handle = "0.6"
-
-# `cargo bundle --release` (cargo-bundle) tạo Branchpad.app
-[package.metadata.bundle]
-name = "Branchpad"
-identifier = "vn.kaseru.branchpad"
-category = "public.app-category.developer-tools"
-osx_minimum_system_version = "12.0"
-short_description = "Git client và trình soạn file nhẹ cho macOS"
-icon = ["../../assets/icon/icon.icns"]
-
-[target.'cfg(windows)'.build-dependencies]
-winresource = "0.1"
+branchpad-chat = { path = "../chat-cpui" }
+# Tô màu cú pháp.
+tree-sitter = "0.25"
+tree-sitter-rust = "0.24"
+tree-sitter-javascript = "0.23"
+tree-sitter-typescript = "0.23"
+tree-sitter-json = "0.24"
+tree-sitter-python = "0.23"
+tree-sitter-swift = "0.7"
+tree-sitter-yaml = "0.7"
+tree-sitter-html = "0.23"
+tree-sitter-css = "0.23"
+tree-sitter-toml-ng = "0.7"
+tree-sitter-bash = "0.23"
+tree-sitter-go = "0.23"
+tree-sitter-ruby = "0.23"
+tree-sitter-java = "0.23"
+tree-sitter-c = "0.24"
+tree-sitter-cpp = "0.23"
+# Ghim chính xác: CPUI 0.1.x còn đổi API giữa các bản.
+cpui = "=0.1.4"

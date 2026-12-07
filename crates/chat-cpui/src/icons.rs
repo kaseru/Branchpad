@@ -1,4 +1,4 @@
-//! Icon riêng của panel AI vẽ bằng path: logo Claude / Codex / Antigravity (SVG của bản GPUI,
+//! Icon riêng của panel AI vẽ bằng path: logo Claude / Codex / Antigravity (SVG trong
 //! `crates/app/assets/icons/bp`), vòng tròn có dấu tích / dấu X (CPUI không có sẵn).
 
 use branchpad_agent::CliKind;

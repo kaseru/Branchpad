@@ -187,4 +187,9 @@ crate app GPUI, `vendor/gpui`, `vendor/gpui-component`, bản thử `crates/chat
     thẻ file, màn thiếu CLI, đính kèm ảnh, trích dẫn, hạn mức gói, nút mở worktree, danh sách lịch sử có xoá / giờ,
     danh sách model của agy.
   - Thấp: các chi tiết hiển thị còn lại trong báo cáo rà soát (nhãn, trạng thái trống, tooltip, spinner trên nút).
-- Chưa làm: GĐ7, GĐ8.
+- GĐ8 (07/12/2026, làm trước GĐ7 theo yêu cầu): bỏ hẳn bản GPUI. Xoá crate app GPUI, `vendor/gpui`,
+  `vendor/gpui-component`, `scripts/bundle-cpui-macos.sh`. Bản CPUI chuyển vào `crates/app`, binary `branchpad`,
+  `scripts/release-macos.sh` đóng gói thành `Branchpad.app` (bundle id `vn.kaseru.branchpad`). Giữ `crates/chat-cpui`
+  vì app dùng nó làm panel AI. Chữ giao diện (`crates/app/locales`, `src/i18n.rs`) và logo agent giữ lại. Cài đặt vẫn
+  lưu ở `settings-cpui.json` (chưa có thì đọc `settings.json` cũ). Code GPUI cũ xem lại ở commit `8c894e2` trở về trước.
+- Chưa làm: GĐ7.

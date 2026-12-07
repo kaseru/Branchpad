@@ -5,9 +5,9 @@
 //! phiên của `branchpad-core` (mở được phiên đã chat trong Branchpad và ngược lại).
 //!
 //! Chạy: `cargo run --release -p branchpad-chat -- /đường/dẫn/repo`.
-//! Dùng làm thư viện: [`ChatApp::show`] vẽ khung chat trong một vùng của app khác (panel AI của `app-cpui`).
+//! Dùng làm thư viện: [`ChatApp::show`] vẽ khung chat trong một vùng của app khác (panel AI của `crates/app`).
 
-// Chữ trên giao diện dùng chung với bản GPUI (`crates/app/locales`, key `agent.*`).
+// Chữ trên giao diện dùng chung với app (`crates/app/locales`, key `agent.*`).
 #[path = "../../app/src/i18n.rs"]
 pub mod i18n;
 pub mod icons;

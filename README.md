@@ -9,18 +9,19 @@ App macOS gốc, nhẹ, viết bằng Rust: git làm trên máy (không cần t�
 | `crates/git` (`branchpad-git`) | Gọi lệnh `git` có sẵn trên máy, đọc kết quả: status, log, đồ thị nhánh, diff + stage theo đoạn, nhánh/remote/tag, stash, worktree, merge/rebase/cherry-pick/revert/reset, patch, rebase tương tác, xung đột, blame, grep. Chỉ dùng thư viện chuẩn, có unit test. |
 | `crates/core` (`branchpad-core`) | Không phụ thuộc giao diện: cây file tải dần (ẩn file .gitignore), theo dõi file bằng FSEvents (không polling), tìm file mờ (Cmd+P), đánh dấu dòng thêm/sửa/xoá, chú thích dòng, lưu cài đặt. |
 | `crates/agent` (`branchpad-agent`) | Chạy Claude Code CLI / Codex CLI không tương tác trong repo, đọc sự kiện JSON theo dòng (không polling), dừng được cả nhóm tiến trình. Chỉ dùng thư viện chuẩn + serde_json, có unit test. |
-| `crates/app` (`branchpad`) | Giao diện GPUI + gpui-component: tab repo, cột trái (Files · Thay đổi · Git), giữa (đồ thị + danh sách commit, dưới là chi tiết/diff), phải (trình soạn nhiều tab). |
+| `crates/app` (`branchpad`) | Giao diện CPUI (vẽ bằng CPU, bản vá ở `vendor/cpui`): tab repo, cột trái (Files · Thay đổi · Git), giữa (đồ thị + danh sách commit, dưới là chi tiết/diff), phải (trình soạn nhiều tab). Trình soạn tự viết, tô màu bằng tree-sitter. |
+| `crates/chat-cpui` (`branchpad-chat`) | Panel AI (khung chat) dùng trong app; chạy riêng được để thử (`cargo run -p branchpad-chat -- .`). |
 
 ## Build và chạy (macOS)
 
-Cần Rust stable và Xcode (Metal):
+Cần Rust stable và Xcode Command Line Tools:
 
 ```sh
-cargo test -p branchpad-git -p branchpad-core   # unit test phần không có giao diện
+cargo test --workspace                           # unit test + test giao diện chạy không cần màn hình
 cargo run -p branchpad -- .                      # chạy thử, mở repo hiện tại
 cargo build --release -p branchpad               # bản release
-cargo install cargo-bundle && cargo bundle --release -p branchpad   # tạo Branchpad.app
 scripts/release-macos.sh                         # build release, thay /Applications/Branchpad.app rồi mở lại
+scripts/release-macos.sh --no-install            # chỉ đóng gói ra target/release/bundle/Branchpad.app
 ```
 
 Mở từ dòng lệnh: `ln -s /Applications/Branchpad.app/Contents/MacOS/branchpad /usr/local/bin/branchpad`, rồi `branchpad .`
@@ -67,4 +68,6 @@ Cài đặt → AI có ô dán `CLAUDE_CODE_OAUTH_TOKEN` (tạo bằng `claude s
 Claude chạy với `--permission-mode acceptEdits`; khi cần quyền khác (chạy lệnh, web…) Claude hỏi ngay trong khung chat (Cho phép / Luôn cho phép trong phiên / Từ chối) qua `--permission-prompt-tool stdio`. Bật "cho chạy lệnh" trong Cài đặt thì không hỏi lệnh shell nữa. Codex và Antigravity chưa hỏi được trong chat.
 Chi tiết: Claude chạy với `--permission-mode acceptEdits`; Codex chạy trong sandbox `workspace-write` (chỉ ghi trong repo, chặn mạng); Antigravity chạy `agy -p … --output-format stream-json --mode accept-edits` (bật "cho chạy lệnh" thì dùng `--dangerously-skip-permissions`).
 
-Hoàn tác/làm lại, tìm/thay trong file, thụt lề tự động dùng sẵn của bộ soạn gpui-component (Cmd+Z, Cmd+Shift+Z, Cmd+F).
+Trình soạn: hoàn tác/làm lại (Cmd+Z, Cmd+Shift+Z), tìm trong file (Cmd+F), đến dòng, tự xuống dòng.
+
+App chuyển từ GPUI sang CPUI; vài tính năng của bản GPUI cũ chưa làm lại (xem danh sách còn thiếu trong `plans/CPUI_MIGRATION_PLAN.md`). Cài đặt của app lưu ở `settings-cpui.json` trong thư mục cài đặt.

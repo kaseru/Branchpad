@@ -250,11 +250,11 @@ mod tests {
 
 #[cfg(test)]
 mod bench {
-    /// Đo tô màu file lớn: `cargo test --release -p branchpad-cpui highlight_speed -- --ignored --nocapture`.
+    /// Đo tô màu file lớn: `cargo test --release -p branchpad highlight_speed -- --ignored --nocapture`.
     #[test]
     #[ignore]
     fn highlight_speed() {
-        let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../app/src/repo_view/agent.rs")).unwrap();
+        let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/repo.rs")).unwrap();
         let lines: Vec<String> = text.split('\n').map(str::to_string).collect();
         let mut h = super::Highlighter::new("rust").unwrap();
         h.highlight(&lines);

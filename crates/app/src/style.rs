@@ -76,7 +76,7 @@ fn preset(dark: bool, c: [u32; 10]) -> Pal {
     }
 }
 
-/// "system": theme shadcn mặc định của gpui-component, theo sáng/tối của macOS.
+/// "system": theme shadcn mặc định (bảng màu cũ của bản GPUI), theo sáng/tối của macOS.
 fn system(dark: bool) -> Pal {
     if dark {
         Pal {

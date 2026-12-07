@@ -61,8 +61,30 @@ pub struct Session {
     pub record_id: String,
     pub created: i64,
     pub queued: Vec<String>,
-    /// Số lượt cuối đang dựng (chat dài không dựng hết mỗi khung hình).
-    pub shown_turns: usize,
+    /// Trạng thái ảo hoá danh sách chat.
+    pub view: ChatView,
+}
+
+/// Chiều cao đã đo của từng dòng chat (theo chỉ số mục đầu dòng) để chỉ dựng phần đang thấy.
+#[derive(Default)]
+pub struct ChatView {
+    pub heights: std::collections::HashMap<usize, f32>,
+    /// Dòng đã đo ở bề rộng hiện tại (đổi bề rộng thì chiều cao cũ chỉ là ước lượng).
+    pub measured: std::collections::HashSet<usize>,
+    pub width: f32,
+    /// Đã dựng hết một lần để đo.
+    pub primed: bool,
+    /// Vùng cuộn của khung hình trước (đọc vị trí cuộn, kích thước).
+    pub area: Option<cpui::Response>,
+    /// Khối bọc vùng cuộn (cho kích thước vùng nhìn thấy).
+    pub frame: Option<cpui::Response>,
+}
+
+impl ChatView {
+    /// Chiều cao dòng bắt đầu ở `start`; chưa đo thì ước lượng.
+    pub fn height(&self, start: usize) -> f32 {
+        self.heights.get(&start).copied().unwrap_or(80.0)
+    }
 }
 
 impl Session {
@@ -85,7 +107,7 @@ impl Session {
             record_id: new_record_id(id),
             created: branchpad_core::now_unix(),
             queued: Vec::new(),
-            shown_turns: crate::TURNS_STEP,
+            view: ChatView::default(),
         }
     }
 

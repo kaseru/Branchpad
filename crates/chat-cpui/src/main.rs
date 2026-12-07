@@ -385,35 +385,77 @@ impl ChatApp {
         let s = &mut self.sessions[self.active];
         let running = s.is_running();
         let mut answer: Option<(usize, PermState, bool)> = None;
-        ui.scroll().w_fill().h_fill().px(14).py(12).gap(12).stick_to_end().children(|ui| {
+        let (area, frame) = ui.column().w_fill().h_fill().children_with_response(|ui| {
+        let (_, area) = ui.scroll().w_fill().h_fill().px(14).py(12).stick_to_end().children_with_response(|ui| {
             if s.items.is_empty() {
                 ui.empty(format_args!("Giao việc cho {}", s.cli.label()))
                     .icon(IconName::Sparkle)
                     .description("AI chạy trong repo này; file nó sửa hiện ở tab Thay đổi của Branchpad.");
                 return;
             }
-            // Immediate mode dựng lại cả cuộc chat mỗi khung hình (mỗi phím gõ): chat dài chỉ dựng vài lượt
-            // cuối, bấm "Hiện tin cũ hơn" để thêm.
-            let users: Vec<usize> = s.items.iter().enumerate().filter(|(_, it)| matches!(it, Item::User(_))).map(|(i, _)| i).collect();
-            let mut i = users.len().checked_sub(s.shown_turns).map_or(0, |k| users[k]);
-            if i > 0 {
-                let hidden = users.iter().filter(|u| **u < i).count();
-                if ui.button(format_args!("Hiện tin cũ hơn ({hidden} lượt)")).small().ghost().self_center().clicked() {
-                    s.shown_turns += TURNS_STEP;
+            // Ảo hoá tự làm cho dòng cao thấp khác nhau (`ui.list` của CPUI chỉ nhận dòng cao bằng nhau):
+            // chỉ dựng các dòng trong vùng nhìn thấy (± một màn), phần còn lại là khoảng trống đúng chiều cao.
+            let rows = chat_rows(&s.items);
+            let n = rows.len();
+            // CPUI 0.1.4 trả kích thước 0×0 cho chính vùng cuộn: lấy kích thước từ khối bọc ngoài.
+            let offset = s.view.area.map_or(0.0, |a| ui.scroll_offset(&a));
+            let (viewport, width) = s.view.frame.map_or((0.0, 0.0), |f| (f.rect().h, f.rect().w));
+            if width > 0.0 && (width - s.view.width).abs() > 0.5 {
+                // Đổi bề rộng: chiều cao cũ chỉ còn là ước lượng, đo lại khi dòng hiện ra.
+                if s.view.width > 0.0 {
+                    s.view.measured.clear();
+                }
+                s.view.width = width;
+            }
+            // Mở phiên lần đầu: dựng hết một lần để đo (tránh cuộn lên bị nhảy vì ước lượng sai).
+            let prime = !s.view.primed;
+            let mut visible = 0..n;
+            if !prime && viewport > 0.0 {
+                let (lo, hi) = (offset - viewport, offset + 2.0 * viewport);
+                let mut top = 0.0;
+                let mut first = n;
+                let mut last = 0;
+                for (r, row) in rows.iter().enumerate() {
+                    let h = s.view.height(row.0);
+                    if top + h > lo && top < hi {
+                        first = first.min(r);
+                        last = r + 1;
+                    }
+                    top += h;
+                }
+                // Đang ở cuối thì dựng tới dòng cuối (đang stream, dài ra) để vùng cuộn bám theo.
+                if s.view.area.is_some_and(|a| ui.is_scrolled_to_end(&a)) {
+                    last = n;
+                }
+                visible = first.min(last)..last;
+            }
+            let above: f32 = rows[..visible.start].iter().map(|r| s.view.height(r.0)).sum();
+            let below: f32 = rows[visible.end..].iter().map(|r| s.view.height(r.0)).sum();
+            if above > 0.0 {
+                ui.key("above", |ui| ui.column().w_fill().h(above).children(|_| {}));
+            }
+            for &(start, end) in &rows[visible.clone()] {
+                let (_, r) = ui.key(("row", start), |ui| {
+                    ui.column().w_fill().pb(ROW_GAP).children_with_response(|ui| {
+                        if s.items[start].is_work() {
+                            let live = running && end == s.items.len();
+                            work_group(ui, &s.items[start..end], start, live, &theme);
+                        } else {
+                            item(ui, &s.items[start], start, &theme, &mut answer);
+                        }
+                    })
+                });
+                // `rect` là bố cục của khung hình trước; 0 = dòng chưa dựng lần nào.
+                if r.rect().h > 0.0 {
+                    s.view.heights.insert(start, r.rect().h);
+                    s.view.measured.insert(start);
                 }
             }
-            while i < s.items.len() {
-                if s.items[i].is_work() {
-                    let start = i;
-                    while i < s.items.len() && s.items[i].is_work() {
-                        i += 1;
-                    }
-                    let live = running && i == s.items.len();
-                    work_group(ui, &s.items[start..i], start, live, &theme);
-                    continue;
-                }
-                ui.key(i, |ui| item(ui, &s.items[i], i, &theme, &mut answer));
-                i += 1;
+            if below > 0.0 {
+                ui.key("below", |ui| ui.column().w_fill().h(below).children(|_| {}));
+            }
+            if prime && rows.iter().all(|r| s.view.measured.contains(&r.0)) {
+                s.view.primed = true;
             }
             if running && !s.items.last().is_some_and(Item::is_work) {
                 ui.row().gap(8).items_center().children(|ui| {
@@ -422,6 +464,17 @@ impl ChatApp {
                 });
             }
         });
+        area
+        });
+        s.view.area = Some(area);
+        s.view.frame = Some(frame);
+        // Đo hiệu năng: `BRANCHPAD_CHAT_SCROLL=0.5` giữ vùng cuộn ở giữa cuộc chat (chỉ dùng khi chụp thử).
+        if let Some(frac) = std::env::var("BRANCHPAD_CHAT_SCROLL").ok().and_then(|v| v.parse::<f32>().ok()) {
+            if s.view.primed {
+                let total: f32 = chat_rows(&s.items).iter().map(|r| s.view.height(r.0)).sum();
+                ui.set_scroll_offset(&area, total * frac);
+            }
+        }
         if let Some((idx, decision, always)) = answer {
             if let Some(Item::Permission { id, tool, input, state, .. }) = s.items.get_mut(idx) {
                 let allow = decision == PermState::Allowed;
@@ -500,8 +553,25 @@ impl ChatApp {
     }
 }
 
-/// Số lượt hỏi–đáp dựng sẵn / thêm mỗi lần bấm "Hiện tin cũ hơn".
-pub const TURNS_STEP: usize = 4;
+/// Khoảng cách giữa các dòng chat (nằm trong dòng để chiều cao đo được gồm cả nó).
+const ROW_GAP: f32 = 12.0;
+
+/// Các dòng của cuộc chat: (đầu, cuối) trong `items`; bước làm việc liền nhau gom một dòng.
+fn chat_rows(items: &[Item]) -> Vec<(usize, usize)> {
+    let mut rows = Vec::new();
+    let mut i = 0;
+    while i < items.len() {
+        let start = i;
+        i += 1;
+        if items[start].is_work() {
+            while i < items.len() && items[i].is_work() {
+                i += 1;
+            }
+        }
+        rows.push((start, i));
+    }
+    rows
+}
 
 fn tool_icon(kind: ToolKind) -> IconName {
     match kind {

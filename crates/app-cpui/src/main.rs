@@ -7,8 +7,11 @@
 #[path = "../../app/src/i18n.rs"]
 pub mod i18n;
 
+mod buffer;
+mod code;
 mod detail;
 mod editor;
+mod highlight;
 mod history;
 mod jobs;
 mod ops;

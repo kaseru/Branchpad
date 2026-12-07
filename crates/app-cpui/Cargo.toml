@@ -15,5 +15,23 @@ branchpad-core.workspace = true
 # Cho `i18n.rs` dùng chung với bản GPUI.
 serde_json.workspace = true
 branchpad-chat = { path = "../chat-cpui" }
+# Tô màu cú pháp: cùng phiên bản tree-sitter và grammar bản GPUI đang dùng (đã có trong Cargo.lock).
+tree-sitter = "0.25"
+tree-sitter-rust = "0.24"
+tree-sitter-javascript = "0.23"
+tree-sitter-typescript = "0.23"
+tree-sitter-json = "0.24"
+tree-sitter-python = "0.23"
+tree-sitter-swift = "0.7"
+tree-sitter-yaml = "0.7"
+tree-sitter-html = "0.23"
+tree-sitter-css = "0.23"
+tree-sitter-toml-ng = "0.7"
+tree-sitter-bash = "0.23"
+tree-sitter-go = "0.23"
+tree-sitter-ruby = "0.23"
+tree-sitter-java = "0.23"
+tree-sitter-c = "0.24"
+tree-sitter-cpp = "0.23"
 # Ghim chính xác: CPUI 0.1.x còn đổi API giữa các bản.
 cpui = "=0.1.4"

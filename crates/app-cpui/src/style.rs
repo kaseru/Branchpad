@@ -167,8 +167,16 @@ pub fn theme(p: &Pal, font: f32) -> Theme {
 
 static PALS: std::sync::OnceLock<(Pal, Pal)> = std::sync::OnceLock::new();
 
+static THEME_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
 pub fn init(id: &str) -> (Pal, Pal) {
+    let _ = THEME_ID.set(id.to_string());
     *PALS.get_or_init(|| palettes(id))
+}
+
+/// Theme trong cài đặt (cho bảng màu cú pháp).
+pub fn theme_id() -> String {
+    THEME_ID.get().cloned().unwrap_or_else(|| "system".into())
 }
 
 /// Bảng màu đang hiện (theo sáng / tối của theme cửa sổ).

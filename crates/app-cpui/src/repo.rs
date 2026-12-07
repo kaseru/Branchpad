@@ -164,7 +164,8 @@ impl RepoTab {
         tab.refresh();
         tab.history.reload(&tab.repo);
         for f in state.open_files.iter().filter(|f| f.is_file()) {
-            tab.editor.open(f);
+            let base = tab.git_base(f);
+            tab.editor.open(f, base);
         }
         Ok(tab)
     }
@@ -175,9 +176,10 @@ impl RepoTab {
             self.history.selected = Some(id.clone());
             self.detail = Detail::commit(&self.repo, &id);
         }
-        let readme = self.repo.workdir().join("README.md");
-        if readme.is_file() {
-            self.open_in_editor(&readme);
+        let file = std::env::var("BRANCHPAD_DEMO_FILE").unwrap_or_else(|_| "README.md".into());
+        let f = self.repo.workdir().join(file);
+        if f.is_file() {
+            self.open_in_editor(&f);
         }
         match std::env::var("BRANCHPAD_DEMO").as_deref() {
             Ok("files") => self.side = SideTab::Files,
@@ -238,6 +240,7 @@ impl RepoTab {
             self.editor.reload_changed(&paths);
             if git {
                 self.history.reload(&self.repo);
+                self.refresh_editor_bases();
             }
             self.detail.refresh_working(&self.repo);
             self.all_files.clear();
@@ -440,7 +443,23 @@ impl RepoTab {
 
     pub fn open_in_editor(&mut self, path: &Path) {
         self.show_editor = true;
-        self.editor.open(path);
+        let base = self.git_base(path);
+        self.editor.open(path, base);
+    }
+
+    /// HEAD đổi (commit, checkout…): so lại các file đang mở với bản mới trong git.
+    fn refresh_editor_bases(&mut self) {
+        let bases: Vec<Option<String>> = self.editor.tabs.iter().map(|t| self.git_base(&t.path)).collect();
+        for (tab, base) in self.editor.tabs.iter_mut().zip(bases) {
+            tab.view.set_base(base);
+        }
+    }
+
+    /// Nội dung file trong HEAD (để đánh dấu dòng đã đổi); file mới / không theo dõi thì `None`.
+    pub fn git_base(&self, path: &Path) -> Option<String> {
+        let rel = path.strip_prefix(self.repo.workdir()).ok()?.to_string_lossy().replace('\\', "/");
+        let bytes = self.repo.show_file("HEAD", &rel).ok()?;
+        String::from_utf8(bytes).ok()
     }
 
     pub fn reveal(&mut self, path: &Path) {

@@ -81,7 +81,7 @@ tree-sitter (cùng danh sách ngôn ngữ như bản GPUI), tìm/thay trong file
 khác. Mở file 10.000 dòng vẫn cuộn mượt.
 
 **Cách kiểm tra.** Mở `crates/app/src/repo_view/agent.rs` (khoảng 3.000 dòng): tô màu đúng, cuộn hết file không
-giật, gõ không trễ.
+giật, gõ không trễ. Đo tô màu: `cargo test --release -p branchpad-cpui highlight_speed -- --ignored --nocapture`.
 
 ### GĐ6 – Các phần còn lại
 
@@ -145,4 +145,13 @@ crate app GPUI, `vendor/gpui`, `vendor/gpui-component`, bản thử `crates/chat
   file và thư mục, mở worktree thành tab, Cmd+B / Cmd+Alt+S / Cmd+N / Cmd+Shift+F.
   Chưa có: rebase tương tác, xử lý xung đột theo khối, so sánh hai file, tạo patch, màn Cài đặt, chọn nhiều file,
   chấm báo AI xong trên tab repo, hỏi lại trước khi bỏ đoạn.
-- Chưa làm: GĐ5b (bộ soạn thật có tô màu), GĐ7, GĐ8.
+- GĐ5b, phần chính: trình soạn tự viết trên canvas (`code.rs`, `buffer.rs`, `highlight.rs`): gõ qua bộ gõ macOS
+  (tiếng Việt), con trỏ / chọn bằng phím và chuột (bấm đúp chọn từ, ba lần chọn dòng, kéo chọn), hoàn tác gộp theo
+  lượt gõ, Enter tự thụt lề, Tab / Shift+Tab theo khối, chép / cắt cả dòng khi không chọn, Cmd+/ chú thích,
+  Cmd+Shift+D / Cmd+Shift+K nhân đôi / xoá dòng, Alt+↑↓ chuyển dòng, Cmd+F tìm / thay, Ctrl+G đến dòng, Cmd+= / −
+  / 0 cỡ chữ, vạch dòng thêm / sửa / xoá so với HEAD, tô màu tree-sitter 17 ngôn ngữ với bảng màu theo theme.
+  Đo (file 2.961 dòng): gõ một ký tự tô lại 1,4 ms nhờ dựng cây tăng dần và chỉ chạy query ở vùng thấy (trước
+  21 ms); đánh dấu dòng 1 ms.
+  Chưa có: gập code, xuống dòng mềm (Alt+Z), xem trước markdown, tab chỉ đọc cho file của commit cũ, con trỏ
+  nhấp nháy, nhiều con trỏ.
+- Chưa làm: GĐ7, GĐ8.

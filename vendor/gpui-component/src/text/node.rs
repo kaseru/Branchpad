@@ -7,7 +7,7 @@ use std::{
 use gpui::{
     div, img, prelude::FluentBuilder as _, px, relative, rems, AnyElement, App, DefiniteLength,
     Div, Element, ElementId, FontStyle, FontWeight, Half, HighlightStyle, InteractiveElement as _,
-    IntoElement, Length, ListState, ObjectFit, ParentElement, SharedString, SharedUri,
+    IntoElement, ListState, ObjectFit, ParentElement, SharedString, SharedUri,
     StatefulInteractiveElement, Styled, StyledImage as _, Window,
 };
 use markdown::mdast;
@@ -976,7 +976,8 @@ impl Node {
         cx: &mut App,
     ) -> impl IntoElement {
         const DEFAULT_LENGTH: usize = 5;
-        const MAX_LENGTH: usize = 150;
+        // [Branchpad] Trần trọng số cột: cột chữ dài không chèn ép cột nhãn ngắn (chữ dài tự xuống dòng).
+        const MAX_LENGTH: usize = 40;
         let col_lens = match item {
             Node::Table(table) => {
                 let mut col_lens = vec![];
@@ -1032,8 +1033,15 @@ impl Node {
                                                     .unwrap_or(MAX_LENGTH)
                                                     .min(MAX_LENGTH);
 
+                                                // [Branchpad] Bản gốc đặt `.w(relative(len))` (= len × 100% bề ngang hàng)
+                                                // nên bảng tràn ra ngoài, cộng `.truncate()` cắt mất chữ. Giờ chia bề
+                                                // ngang theo tỉ lệ độ dài cột (flex-grow, basis 0) và cho chữ xuống dòng.
+                                                let mut cell_div = div();
+                                                cell_div.style().flex_grow = Some(len.max(1) as f32);
+                                                cell_div.style().flex_shrink = Some(1.);
+                                                cell_div.style().flex_basis = Some(relative(0.).into());
                                                 cells.push(
-                                                    div()
+                                                    cell_div
                                                         .id("cell")
                                                         .flex()
                                                         .min_w_0()
@@ -1045,17 +1053,17 @@ impl Node {
                                                             align == ColumnumnAlign::Right,
                                                             |this| this.justify_end(),
                                                         )
-                                                        .w(Length::Definite(relative(len as f32)))
                                                         .px_2()
                                                         .py_1()
                                                         .when(!is_last_col, |this| {
                                                             this.border_r_1()
                                                                 .border_color(cx.theme().border)
                                                         })
-                                                        .truncate()
                                                         .child(
-                                                            cell.children
-                                                                .render(node_cx, window, cx),
+                                                            div().min_w_0().child(
+                                                                cell.children
+                                                                    .render(node_cx, window, cx),
+                                                            ),
                                                         ),
                                                 )
                                             }

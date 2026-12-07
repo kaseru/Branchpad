@@ -1,18 +1,26 @@
 //! Cửa sổ chính: mỗi repo một tab. Bản CPUI chỉ đọc cài đặt của Branchpad (không ghi đè, để chạy
 //! song song với bản GPUI); repo đang mở chỉ nhớ trong phiên chạy.
 
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::{mpsc, Arc, Mutex};
 
 use branchpad_core::Settings;
 use cpui::{App, FileDialog, IconName, Rect, Ui};
 
-use crate::repo::RepoTab;
+use crate::repo::{Preload, RepoTab};
 use crate::style::{self, BAR_H, XS};
 use crate::widgets::{self, fit, font_xs, icon_v, text_v};
 use crate::{t, Command};
 
 /// File cài đặt riêng của bản CPUI (xem `save_state`).
 pub const SETTINGS_FILE: &str = "settings-cpui.json";
+
+/// Số luồng nạp repo cùng lúc (mỗi luồng chạy lần lượt vài lệnh `git`).
+const LOAD_WORKERS: usize = 4;
+
+/// Repo được mở ở luồng nền: (thứ tự, đường dẫn đã yêu cầu, kết quả).
+type Loaded = (usize, PathBuf, Result<Preload, String>);
 
 pub struct Workspace {
     settings: Settings,
@@ -30,27 +38,135 @@ pub struct Workspace {
     maximized: bool,
     active: usize,
     errors: Vec<String>,
+    /// Mở repo ở luồng nền (app thật). Test và `--snapshot` mở ngay trong khung hình đầu.
+    pub background: bool,
+    /// Repo đang nạp ở luồng nền: thứ tự -> đường dẫn đã yêu cầu.
+    loading: HashMap<usize, PathBuf>,
+    /// Thứ tự của từng tab (theo `workdir`), để tab nạp xong trước / sau vẫn đứng đúng chỗ như lúc tắt app.
+    rank: HashMap<PathBuf, usize>,
+    next_rank: usize,
+    /// Repo có thứ tự nhỏ hơn số này là repo mở lại lúc khởi động (nạp xong không tự chọn).
+    boot_end: usize,
+    loaded_tx: mpsc::Sender<Loaded>,
+    loaded_rx: mpsc::Receiver<Loaded>,
 }
 
 impl Workspace {
     pub fn new(settings: Settings, args: Vec<PathBuf>) -> Self {
         let pending = if args.is_empty() { settings.repos.clone() } else { args };
         let restore_active = settings.active_repo.clone();
-        Self { settings, pending, tabs: Vec::new(), closing: None, active: 0, errors: Vec::new(), restore_active, saved_at: None, saved_json: String::new(), maximized: false }
+        let (loaded_tx, loaded_rx) = mpsc::channel();
+        Self {
+            settings,
+            pending,
+            tabs: Vec::new(),
+            closing: None,
+            active: 0,
+            errors: Vec::new(),
+            restore_active,
+            saved_at: None,
+            saved_json: String::new(),
+            maximized: false,
+            background: !cfg!(test),
+            loading: HashMap::new(),
+            rank: HashMap::new(),
+            next_rank: 0,
+            boot_end: 0,
+            loaded_tx,
+            loaded_rx,
+        }
+    }
+
+    /// Mở các repo: nạp ở luồng nền (repo cần chọn trước tiên), xong thì thành tab ở `poll_loaded`.
+    pub fn open_all(&mut self, ui: &mut Ui<'_>, paths: Vec<PathBuf>) {
+        let mut jobs: VecDeque<(usize, PathBuf)> = VecDeque::new();
+        for path in paths {
+            let path = path.canonicalize().unwrap_or(path);
+            let rank = self.next_rank;
+            self.next_rank += 1;
+            if !self.background {
+                let result = Preload::load(&path, &self.settings.repo_state);
+                // Đang chờ chọn lại repo cũ thì các repo khác không tự chọn.
+                let select = self.restore_active.is_none();
+                self.install(ui, rank, path, result, select);
+                continue;
+            }
+            // Repo được chọn lúc tắt app nạp trước, để hiện ra sớm nhất.
+            if self.restore_active.as_deref() == Some(path.as_path()) {
+                jobs.push_front((rank, path.clone()));
+            } else {
+                jobs.push_back((rank, path.clone()));
+            }
+            self.loading.insert(rank, path);
+        }
+        if jobs.is_empty() {
+            return;
+        }
+        let workers = jobs.len().min(LOAD_WORKERS);
+        let jobs = Arc::new(Mutex::new(jobs));
+        let saved = Arc::new(self.settings.repo_state.clone());
+        for _ in 0..workers {
+            let (jobs, saved, tx, waker) = (jobs.clone(), saved.clone(), self.loaded_tx.clone(), ui.waker());
+            std::thread::spawn(move || loop {
+                let Some((rank, path)) = jobs.lock().ok().and_then(|mut j| j.pop_front()) else { break };
+                let result = Preload::load(&path, &saved);
+                if tx.send((rank, path, result)).is_err() {
+                    break;
+                }
+                waker.wake();
+            });
+        }
     }
 
     pub fn open(&mut self, ui: &mut Ui<'_>, path: PathBuf) {
-        let path = path.canonicalize().unwrap_or(path);
-        match RepoTab::open(&path, &self.settings, ui.waker()) {
-            Ok(tab) => {
-                if let Some(i) = self.tabs.iter().position(|t| t.workdir() == tab.workdir()) {
-                    self.active = i;
-                } else {
-                    self.tabs.push(tab);
-                    self.active = self.tabs.len() - 1;
-                }
+        self.open_all(ui, vec![path]);
+    }
+
+    /// Nhận các repo đã nạp xong ở luồng nền.
+    fn poll_loaded(&mut self, ui: &mut Ui<'_>) {
+        while let Ok((rank, path, result)) = self.loaded_rx.try_recv() {
+            self.loading.remove(&rank);
+            // Mở lúc khởi động thì chỉ chọn repo đã chọn lúc tắt app; mở thêm sau đó thì chọn luôn.
+            let select = rank >= self.boot_end;
+            self.install(ui, rank, path, result, select);
+        }
+        if self.restore_active.is_some() && !self.restoring() {
+            self.restore_active = None;
+        }
+    }
+
+    /// Đang mở lại các repo lúc khởi động mà repo cần chọn chưa xong.
+    fn restoring(&self) -> bool {
+        self.restore_active.as_ref().is_some_and(|a| self.loading.values().any(|p| p == a))
+    }
+
+    fn install(&mut self, ui: &mut Ui<'_>, rank: usize, path: PathBuf, result: Result<Preload, String>, select: bool) {
+        let pre = match result {
+            Ok(pre) => pre,
+            Err(_) => {
+                self.errors.push(t!("workspace.no_repo_found", path = path.display()).to_string());
+                return;
             }
-            Err(_) => self.errors.push(t!("workspace.no_repo_found", path = path.display())),
+        };
+        let tab = RepoTab::from_preload(pre, &self.settings, ui.waker());
+        let restore = self.restore_active.as_deref() == Some(path.as_path()) || self.restore_active.as_deref() == Some(tab.workdir());
+        if let Some(i) = self.tabs.iter().position(|t| t.workdir() == tab.workdir()) {
+            if select || restore {
+                self.active = i;
+            }
+            return;
+        }
+        // Chèn theo thứ tự đã yêu cầu (các luồng nạp xong không theo thứ tự).
+        let i = self.tabs.iter().take_while(|t| self.rank.get(t.workdir()).is_some_and(|&r| r < rank)).count();
+        self.rank.insert(tab.workdir().to_path_buf(), rank);
+        self.tabs.insert(i, tab);
+        if select || restore || self.tabs.len() == 1 {
+            self.active = i;
+        } else if i <= self.active {
+            self.active += 1;
+        }
+        if restore {
+            self.restore_active = None;
         }
     }
 
@@ -119,7 +235,9 @@ impl Workspace {
     /// Ghi repo đang mở, repo đang chọn và trạng thái từng repo vào `settings-cpui.json` khi có thay đổi
     /// (kiểm tra tối đa 2 lần / giây). File riêng để chạy song song với bản GPUI không ghi đè nhau.
     fn save_state(&mut self) {
-        if std::env::var_os("BRANCHPAD_DEMO").is_some() || self.saved_at.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(500)) {
+        // Đang mở lại repo lúc khởi động: chưa lưu, kẻo danh sách repo thiếu các repo chưa nạp xong.
+        // Test không được ghi đè cài đặt thật.
+        if cfg!(test) || !self.loading.is_empty() || std::env::var_os("BRANCHPAD_DEMO").is_some() || self.saved_at.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(500)) {
             return;
         }
         self.saved_at = Some(std::time::Instant::now());
@@ -199,10 +317,21 @@ impl Workspace {
         ui.separator();
         if let Some(i) = select {
             self.active = i;
+            // Tự chọn tab trong lúc đang mở lại: thôi chờ repo đã chọn lúc tắt app.
+            self.restore_active = None;
         }
         if let Some(i) = close {
             self.ask_close(i);
         }
+    }
+
+    /// Màn chờ lúc mở lại repo (bản GPUI cũng có): cửa sổ hiện ngay, repo nạp ở luồng nền.
+    fn loading_screen(ui: &mut Ui<'_>, count: usize) {
+        ui.column().fill().items_center().justify_center().gap(12).children(|ui| {
+            ui.spinner().size(24);
+            let label = if count > 1 { t!("workspace.boot.repos", count = count).to_string() } else { t!("workspace.opening").to_string() };
+            ui.text(label).muted();
+        });
     }
 
     fn welcome(&mut self, ui: &mut Ui<'_>) {
@@ -230,13 +359,22 @@ impl App for Workspace {
             ui.set_window_maximized(true);
         }
         let opening = !self.pending.is_empty();
-        for path in std::mem::take(&mut self.pending) {
-            self.open(ui, path);
-        }
         if opening {
-            if let Some(i) = self.restore_active.take().and_then(|a| self.tabs.iter().position(|t| t.workdir() == a)) {
-                self.active = i;
-            }
+            let paths = std::mem::take(&mut self.pending);
+            // Repo cần chọn lại không nằm trong danh sách mở (mở bằng tham số dòng lệnh): bỏ qua.
+            let wanted = self.restore_active.take().and_then(|a| {
+                let a = a.canonicalize().unwrap_or(a);
+                paths.iter().any(|p| p.canonicalize().as_ref().unwrap_or(p) == &a).then_some(a)
+            });
+            self.restore_active = wanted;
+            self.open_all(ui, paths);
+            self.boot_end = self.next_rank;
+        }
+        self.poll_loaded(ui);
+        // Mở đồng bộ (test / snapshot) mà repo cần chọn đã có: chọn nó.
+        if let Some(i) = self.restore_active.as_ref().and_then(|a| self.tabs.iter().position(|t| t.workdir() == a)) {
+            self.active = i;
+            self.restore_active = None;
         }
         self.save_state();
         if opening && std::env::var_os("BRANCHPAD_DEMO").is_some() {
@@ -257,7 +395,9 @@ impl App for Workspace {
                     close_errors = ui.button(t!("common.close")).small().ghost().clicked();
                 });
             }
+            let boot = self.restoring() || (self.tabs.is_empty() && !self.loading.is_empty());
             match self.tabs.get_mut(self.active) {
+                _ if boot => Self::loading_screen(ui, self.loading.len()),
                 Some(tab) => {
                     ui.set_title(format_args!("{} — Branchpad", tab.name()));
                     tab.show(ui);
@@ -374,6 +514,36 @@ mod tests {
         let opened = app.tabs[0].editor.active_path().map(|p| p.file_name().unwrap().to_string_lossy().into_owned());
         assert_eq!(opened.as_deref(), Some("a3.rs"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Mở lại repo ở luồng nền: khung đầu hiện màn chờ ngay, nạp xong thì tab đúng thứ tự và chọn lại repo cũ.
+    #[test]
+    fn background_restore_keeps_order_and_active() {
+        let base = std::env::temp_dir().join(format!("bp-boot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dirs: Vec<PathBuf> = ["a", "b", "c"].iter().map(|n| base.join(n)).collect();
+        for d in &dirs {
+            std::fs::create_dir_all(d).unwrap();
+            std::process::Command::new("git").arg("-C").arg(d).args(["init", "-q"]).output().unwrap();
+        }
+        let dirs: Vec<PathBuf> = dirs.iter().map(|d| d.canonicalize().unwrap()).collect();
+        let mut settings = Settings::default();
+        settings.repos = dirs.clone();
+        settings.active_repo = Some(dirs[2].clone());
+        let mut app = Workspace::new(settings, Vec::new());
+        app.background = true;
+        let mut target = Offscreen::new(1200.0, 800.0, 1.0).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        ctx.frame(&mut target, &mut app);
+        let start = std::time::Instant::now();
+        while !app.loading.is_empty() && start.elapsed() < std::time::Duration::from_secs(20) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            ctx.frame(&mut target, &mut app);
+        }
+        let order: Vec<PathBuf> = app.tabs.iter().map(|t| t.workdir().to_path_buf()).collect();
+        assert_eq!(order, dirs);
+        assert_eq!(app.active, 2, "repo chọn lúc tắt app được chọn lại");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// Đóng tab repo phải hỏi trước, không đóng ngay (bản GPUI `workspace.rs:465`).

@@ -114,6 +114,8 @@ fn main() -> Result<(), cpui::Error> {
     let (light, dark) = (style::theme(&light, font), style::theme(&dark, font));
     let mut app = workspace::Workspace::new(settings, paths);
     if let Some(out) = snap {
+        // Ảnh chụp chỉ vẽ vài khung: mở repo ngay, không qua luồng nền.
+        app.background = false;
         let theme = if dark_snap { dark } else { light };
         return branchpad_chat::snapshot::render_with(&mut app, 1440.0, 900.0, theme, &out, |_| false).map_err(|e| {
             eprintln!("branchpad: {e}");

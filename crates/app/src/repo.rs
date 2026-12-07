@@ -120,9 +120,62 @@ pub struct RepoTab {
     pub collapsed: std::collections::BTreeSet<&'static str>,
 }
 
-impl RepoTab {
-    pub fn open(path: &Path, settings: &Settings, waker: Waker) -> Result<Self, String> {
+/// Phần nặng khi mở repo (các lệnh `git`, đọc thư mục gốc, nội dung HEAD của file đang mở), chạy được ở
+/// luồng nền: mỗi repo mất vài trăm ms, mở lại 10+ repo lúc khởi động mà làm trên luồng giao diện thì cửa sổ treo
+/// vài giây trước khi vẽ được gì.
+pub struct Preload {
+    repo: Repo,
+    root: Option<Vec<branchpad_core::Entry>>,
+    status: Result<Status, String>,
+    state: RepoState,
+    refs: Vec<GitRef>,
+    stashes: Vec<StashEntry>,
+    worktrees: Vec<branchpad_core::git::Worktree>,
+    history: History,
+    /// File đang mở lúc tắt app (còn trên đĩa) và nội dung của nó trong HEAD.
+    bases: Vec<(PathBuf, Option<String>)>,
+}
+
+impl Preload {
+    pub fn load(path: &Path, saved: &std::collections::BTreeMap<PathBuf, branchpad_core::settings::RepoState>) -> Result<Self, String> {
         let repo = Repo::open(path).map_err(|e| e.to_string())?;
+        let root = FileTree::read_dir_at(&repo, repo.workdir(), repo.workdir()).ok();
+        let mut history = History::default();
+        history.reload(&repo);
+        let bases = saved
+            .get(repo.workdir())
+            .map(|s| s.open_files.iter().filter(|f| f.is_file()).map(|f| (f.clone(), base_of(&repo, f))).collect())
+            .unwrap_or_default();
+        Ok(Self {
+            status: repo.status().map_err(|e| e.to_string()),
+            state: repo.state(),
+            refs: repo.refs().unwrap_or_default(),
+            stashes: repo.stashes().unwrap_or_default(),
+            worktrees: repo.worktrees().unwrap_or_default(),
+            root,
+            history,
+            bases,
+            repo,
+        })
+    }
+}
+
+/// Nội dung file trong HEAD (để đánh dấu dòng đã đổi); file mới / không theo dõi thì `None`.
+fn base_of(repo: &Repo, path: &Path) -> Option<String> {
+    let rel = path.strip_prefix(repo.workdir()).ok()?.to_string_lossy().replace('\\', "/");
+    let bytes = repo.show_file("HEAD", &rel).ok()?;
+    String::from_utf8(bytes).ok()
+}
+
+impl RepoTab {
+    /// Dựng tab từ phần đã đọc sẵn bằng [`Preload::load`] (thường ở luồng nền); ở đây chỉ còn việc nhẹ:
+    /// theo dõi file, chat, trình soạn.
+    pub fn from_preload(pre: Preload, settings: &Settings, waker: Waker) -> Self {
+        let Preload { repo, root, status, state: repo_state, refs, stashes, worktrees, history, bases } = pre;
+        let (status, status_err) = match status {
+            Ok(s) => (s, None),
+            Err(e) => (Status::default(), Some(e)),
+        };
         let name = repo.name();
         let (tx, fs) = mpsc::channel();
         let w = waker.clone();
@@ -132,7 +185,10 @@ impl RepoTab {
         })
         .map_err(|e| eprintln!("branchpad: cannot watch file changes: {e}"))
         .ok();
-        let tree = FileTree::new(&repo).unwrap_or_else(|_| FileTree::empty(&repo));
+        let mut tree = FileTree::empty(&repo);
+        if let Some(entries) = root {
+            tree.set_children(repo.workdir().to_path_buf(), entries);
+        }
         let state = settings.repo_state.get(repo.workdir()).cloned().unwrap_or_default();
         let mut chat = ChatApp::with_settings(repo.workdir().to_path_buf(), settings.clone());
         chat.waker = Some(waker.clone());
@@ -141,14 +197,14 @@ impl RepoTab {
         collapsed.insert("tags");
         let mut tab = Self {
             name,
-            status: Status::default(),
-            index: StatusIndex::new(&Status::default()),
-            state: RepoState::Clean,
-            refs: Vec::new(),
-            stashes: Vec::new(),
-            worktrees: Vec::new(),
+            index: StatusIndex::new(&status),
+            status,
+            state: repo_state,
+            refs,
+            stashes,
+            worktrees,
             tree,
-            history: History::default(),
+            history,
             detail: Detail::None,
             editor: Editor::default(),
             search: Search::default(),
@@ -184,17 +240,17 @@ impl RepoTab {
             collapsed,
             repo,
         };
-        tab.refresh();
-        tab.history.reload(&tab.repo);
-        for f in state.open_files.iter().filter(|f| f.is_file()) {
-            let base = tab.git_base(f);
-            tab.editor.open(f, base);
+        if let Some(e) = status_err {
+            tab.note(e, true);
+        }
+        for (f, base) in bases {
+            tab.editor.open(&f, base);
         }
         // Chọn lại file đang mở lúc tắt app.
         if let Some(i) = state.active_file.as_ref().and_then(|a| tab.editor.tabs.iter().position(|t| t.path == *a)) {
             tab.editor.active = i;
         }
-        Ok(tab)
+        tab
     }
 
     /// `BRANCHPAD_DEMO`: chọn commit đầu và mở README, để chụp soát các khung khi không bấm được chuột.
@@ -580,9 +636,7 @@ impl RepoTab {
 
     /// Nội dung file trong HEAD (để đánh dấu dòng đã đổi); file mới / không theo dõi thì `None`.
     pub fn git_base(&self, path: &Path) -> Option<String> {
-        let rel = path.strip_prefix(self.repo.workdir()).ok()?.to_string_lossy().replace('\\', "/");
-        let bytes = self.repo.show_file("HEAD", &rel).ok()?;
-        String::from_utf8(bytes).ok()
+        base_of(&self.repo, path)
     }
 
     pub fn reveal(&mut self, path: &Path) {

@@ -49,6 +49,10 @@ impl Search {
         }
     }
 
+    pub fn line_of(&self, k: usize) -> usize {
+        self.results.get(k).map_or(1, |m| m.line_no as usize)
+    }
+
     fn count(&self, path: &str) -> usize {
         self.results.iter().filter(|m| m.path == path).count()
     }
@@ -162,8 +166,11 @@ impl RepoTab {
         });
         if let Some((path, k)) = open {
             self.search.selected = Some(k);
+            let line = self.search.line_of(k);
             let abs = self.repo.workdir().join(path);
             self.open_in_editor(&abs);
+            // Mở đúng dòng của kết quả (bản GPUI `search.rs:477`).
+            self.editor.goto_line(line);
         }
     }
 }

@@ -58,13 +58,19 @@ pub struct ChatApp {
     /// Người dùng bấm nút đóng panel (app đọc rồi ẩn panel).
     pub close_requested: bool,
     pub composer_focused: bool,
+    /// Lượt vừa xong chưa báo cho app.
+    pub finished_turns: Vec<(bool, String)>,
     /// Bề rộng panel lần vẽ trước (ẩn bớt chữ khi hẹp).
     pub panel_w: f32,
 }
 
 impl ChatApp {
     pub fn new(repo: PathBuf) -> Self {
-        let settings = Settings::load();
+        Self::with_settings(repo, Settings::load())
+    }
+
+    /// Như [`ChatApp::new`] với cài đặt cho trước (app có file cài đặt riêng).
+    pub fn with_settings(repo: PathBuf, settings: Settings) -> Self {
         let history_dir = agent_history::default_base().map(|b| agent_history::history_dir(&b, &repo));
         let cli = CliKind::from_id(&settings.agent_cli).unwrap_or_default();
         // Mở lại đúng các phiên Branchpad đang mở cho repo này (cùng thư mục lịch sử).
@@ -103,6 +109,7 @@ impl ChatApp {
             chrome: None,
             close_requested: false,
             composer_focused: false,
+            finished_turns: Vec::new(),
             panel_w: 400.0,
             bench: None,
             bench_scroll: 0.0,
@@ -176,7 +183,14 @@ impl ChatApp {
         }
         for i in finished {
             let s = &mut self.sessions[i];
-            if !s.queued.is_empty() && s.items.last().is_some_and(|it| matches!(it, Item::TurnEnd { ok: true, .. })) {
+            // Báo app: lượt xong (ok, dòng tổng kết) để chấm tab repo / Dock / thanh thông báo.
+            if let Some(Item::TurnEnd { ok, text }) = s.items.iter().rev().find(|it| matches!(it, Item::TurnEnd { .. })) {
+                if !s.last_stopped {
+                    self.finished_turns.push((*ok, text.clone()));
+                }
+            }
+            // Như bản GPUI: lượt xong (kể cả lỗi) thì gửi tin chờ kế tiếp; bấm Dừng thì giữ hàng chờ lại.
+            if !s.queued.is_empty() && !s.last_stopped {
                 let next = s.queued.remove(0);
                 self.send(i, next, None);
             }
@@ -295,6 +309,35 @@ impl App for ChatApp {
 }
 
 impl ChatApp {
+    /// Phiên đã có nội dung (mã lịch sử) theo thứ tự tab và phiên đang chọn, để mở lại khi chạy app lần sau.
+    pub fn open_session_ids(&self) -> (Vec<String>, Option<String>) {
+        let ids = self.sessions.iter().filter(|s| !s.items.is_empty()).map(|s| s.record_id.clone()).collect();
+        let cur = &self.sessions[self.active];
+        (ids, (!cur.items.is_empty()).then(|| cur.record_id.clone()))
+    }
+
+    /// Các lượt vừa xong từ lần gọi trước: (ok, dòng tổng kết).
+    pub fn take_finished(&mut self) -> Vec<(bool, String)> {
+        std::mem::take(&mut self.finished_turns)
+    }
+
+    /// Có phiên đang chạy (hiện vòng xoay trên nút AI khi panel ẩn).
+    pub fn is_running(&self) -> bool {
+        self.sessions.iter().any(Session::is_running)
+    }
+
+    /// Có phiên đang chờ người dùng cho phép dùng công cụ.
+    pub fn waiting_permission(&self) -> bool {
+        self.sessions.iter().any(|s| s.items.iter().any(|i| matches!(i, Item::Permission { state: session::PermState::Pending, .. })))
+    }
+
+    /// Thêm cảnh báo vào phiên đang chạy (ví dụ AI sửa file còn sửa dở trong trình soạn).
+    pub fn warn_if_running(&mut self, text: String) {
+        if let Some(s) = self.sessions.iter_mut().find(|s| s.is_running()) {
+            s.items.push(Item::Warning(text));
+        }
+    }
+
     /// Nhận sự kiện của AI khi khung chat không hiện (tab repo khác đang mở, panel ẩn).
     pub fn poll(&mut self) {
         self.drain_events();
@@ -465,7 +508,15 @@ impl ChatApp {
             if running && !s.items.last().is_some_and(Item::is_work) {
                 ui.row().pl(38).gap(8).items_center().children(|ui| {
                     ui.icon(IconName::Loader).size(12).text_color(c.primary);
-                    ui.text(t!("agent.status.running")).muted().text_size(12);
+                    let waiting = s.items.iter().any(|i| matches!(i, Item::Permission { state: session::PermState::Pending, .. }));
+                    let label = if s.stopping {
+                        t!("agent.stopping")
+                    } else if waiting {
+                        t!("agent.permission.waiting")
+                    } else {
+                        t!("agent.status.running")
+                    };
+                    ui.text(label).muted().text_size(12);
                 });
             }
         });

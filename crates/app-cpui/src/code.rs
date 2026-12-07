@@ -135,6 +135,13 @@ impl CodeView {
         }
     }
 
+    /// Đến dòng `line` (từ 1), cuộn tới và lấy focus.
+    pub fn goto(&mut self, line: usize) {
+        self.buf.set_cursor(Pos::new(line.saturating_sub(1), 0), false);
+        self.follow = true;
+        self.want_focus = true;
+    }
+
     pub fn language(&self) -> &'static str {
         self.lang
     }

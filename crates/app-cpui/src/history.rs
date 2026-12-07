@@ -176,7 +176,7 @@ impl RepoTab {
                 clicked = Some(c.id.clone());
             }
             if r.double_clicked() {
-                menu = Some(("checkout", c.id.clone()));
+                menu = Some(("dbl", c.id.clone()));
             }
             ui.context_menu(&r.r).children(|ui| {
                 for rf in &c.refs {
@@ -249,7 +249,11 @@ impl RepoTab {
         }
         if let Some((k, v)) = menu {
             match k {
-                "copy" => ui.copy_text(&v),
+                "copy" => {
+                    ui.copy_text(&v);
+                    self.note(format!("Copied {}", &v[..v.len().min(8)]), false);
+                }
+                "dbl" => self.double_click_commit(v),
                 _ if k.starts_with("ref:") => self.ref_action(&k[4..], v),
                 _ => self.commit_action(k, v),
             }

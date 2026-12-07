@@ -289,6 +289,7 @@ impl RepoTab {
         for a in acts {
             match a {
                 Act::SelectFile(path) => self.detail.select_file(&self.repo, path),
+                Act::Hunk(file, hunk, true) => self.confirm = Some((Confirm::DiscardHunk(file, hunk), false)),
                 Act::Hunk(file, hunk, discard) => {
                     if let Detail::Working { diffs, side, .. } = &self.detail {
                         let d = &diffs[file];
@@ -309,7 +310,7 @@ impl RepoTab {
                 }
                 Act::Stage(p) => self.stage(vec![p]),
                 Act::Unstage(p) => self.unstage(vec![p]),
-                Act::Discard(p, u) => self.confirm = Some((Confirm::Discard(p, u), false)),
+                Act::Discard(p, u) => self.confirm = Some((Confirm::Discard(vec![p], usize::from(u)), false)),
                 Act::History(p) => self.detail = Detail::file_history(&self.repo, p),
                 Act::Blame(p) => self.detail = Detail::blame(&self.repo, p),
                 Act::Stash(k, n) => {

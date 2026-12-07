@@ -102,6 +102,17 @@ impl RepoTab {
         let staged: Vec<StatusEntry> = self.status.staged().cloned().collect();
         let current = self.detail.working_key();
         let mut acts: Vec<FileAct> = Vec::new();
+        // Thứ tự các dòng (xung đột, chưa stage, đã stage) cho ↑ ↓ và chọn dải bằng ⇧.
+        let side_of = |e: &StatusEntry| if e.kind == EntryKind::Untracked { WorkingSide::Untracked } else { WorkingSide::Unstaged };
+        let order: Vec<(String, WorkingSide)> = conflicts
+            .iter()
+            .map(|e| (e.path.clone(), WorkingSide::Unstaged))
+            .chain(unstaged.iter().map(|e| (e.path.clone(), side_of(e))))
+            .chain(staged.iter().map(|e| (e.path.clone(), WorkingSide::Staged)))
+            .collect();
+        // Bỏ các file không còn trong danh sách sau khi làm mới.
+        self.change_sel.retain(|(p, s)| order.iter().any(|(op, os)| op == p && *os as u8 == *s));
+        let sel_set = self.change_sel.clone();
         let mut stage_all = false;
         let mut unstage_all = false;
         // Hai nửa cao bằng nhau: Unstaged trên, Staged dưới.
@@ -120,14 +131,14 @@ impl RepoTab {
                         ui.text(t!("sidebar.changes.conflicts", n = conflicts.len())).text_size(XS).font_bold().muted();
                     });
                     for e in &conflicts {
-                        file_row(ui, p, e, 'U', WorkingSide::Unstaged, &current, &[], &mut acts);
+                        file_row(ui, p, e, 'U', WorkingSide::Unstaged, &current, &sel_set, &[], &mut acts);
                     }
                 }
                 for e in &unstaged {
                     let untracked = e.kind == EntryKind::Untracked;
                     let mark = if untracked { '?' } else { e.worktree };
                     let side = if untracked { WorkingSide::Untracked } else { WorkingSide::Unstaged };
-                    file_row(ui, p, e, mark, side, &current, &[IconName::Undo, IconName::Plus], &mut acts);
+                    file_row(ui, p, e, mark, side, &current, &sel_set, &[IconName::Undo, IconName::Plus], &mut acts);
                 }
             });
             section_header(ui, p, &t!("sidebar.changes.staged", n = staged.len()), |ui| {
@@ -140,11 +151,12 @@ impl RepoTab {
                     ui.column().p(8).children(|ui| { ui.text(t!("sidebar.changes.staged_empty")).muted().text_size(SM); });
                 }
                 for e in &staged {
-                    file_row(ui, p, e, e.index, WorkingSide::Staged, &current, &[IconName::Minus], &mut acts);
+                    file_row(ui, p, e, e.index, WorkingSide::Staged, &current, &sel_set, &[IconName::Minus], &mut acts);
                 }
             });
         });
         self.commit_box(ui);
+        self.change_keys(ui, &order);
         if stage_all {
             self.stage_all();
         }
@@ -153,14 +165,35 @@ impl RepoTab {
         }
         for a in acts {
             match a {
-                FileAct::Select(path, side) => self.detail = Detail::working(&self.repo, path, side),
+                FileAct::Select(path, side) => {
+                    let key = (path.clone(), side as u8);
+                    if ui.input().command {
+                        // ⌘-click: thêm / bỏ một file.
+                        if !self.change_sel.remove(&key) {
+                            self.change_sel.insert(key.clone());
+                        }
+                        self.change_anchor = Some(key);
+                    } else if ui.input().shift && self.change_anchor.is_some() {
+                        // ⇧-click: chọn dải từ mốc.
+                        let pos = |k: &(String, u8)| order.iter().position(|(p, s)| *p == k.0 && *s as u8 == k.1);
+                        if let (Some(a), Some(b)) = (self.change_anchor.as_ref().and_then(pos), pos(&key)) {
+                            let (a, b) = (a.min(b), a.max(b));
+                            self.change_sel = order[a..=b].iter().map(|(p, s)| (p.clone(), *s as u8)).collect();
+                        }
+                    } else {
+                        self.change_sel.clear();
+                        self.change_sel.insert(key.clone());
+                        self.change_anchor = Some(key);
+                        self.detail = Detail::working(&self.repo, path, side);
+                    }
+                }
                 FileAct::Open(path) => {
                     let abs = self.repo.workdir().join(path);
                     self.open_in_editor(&abs);
                 }
                 FileAct::Stage(p) => self.stage(vec![p]),
                 FileAct::Unstage(p) => self.unstage(vec![p]),
-                FileAct::Discard(p, u) => self.confirm = Some((Confirm::Discard(p, u), false)),
+                FileAct::Discard(p, u) => self.confirm = Some((Confirm::Discard(vec![p], usize::from(u)), false)),
                 FileAct::Reveal(p) => {
                     let abs = self.repo.workdir().join(p);
                     self.reveal(&abs);
@@ -191,11 +224,64 @@ impl RepoTab {
                 ui.spacer();
                 let label = if self.amend { t!("sidebar.commit.amend_button") } else { t!("sidebar.commit.commit") };
                 let busy = self.jobs.busy.is_some();
-                commit |= ui.button(label).small().primary().disabled(busy || self.commit_msg.trim().is_empty()).clicked();
+                let nothing = self.status.staged().next().is_none() && !self.amend;
+                commit |= ui
+                    .button(label)
+                    .small()
+                    .primary()
+                    .disabled(busy || nothing || self.commit_msg.trim().is_empty())
+                    .tooltip("Cmd+Enter")
+                    .clicked();
             });
         });
         if commit {
             self.commit();
+        }
+    }
+
+    /// Phím ở tab Thay đổi khi không gõ chữ (bản GPUI `keys.rs`): ↑ ↓ chuyển file, Space stage / bỏ stage,
+    /// ⌫ / Delete bỏ thay đổi (có hỏi), ⌘A chọn hết.
+    fn change_keys(&mut self, ui: &mut Ui<'_>, order: &[(String, WorkingSide)]) {
+        if order.is_empty() || self.prompt.is_some() || self.confirm.is_some() || self.quick.is_some() {
+            return;
+        }
+        let cur = self.detail.working_key();
+        let at = cur.as_ref().and_then(|(p, s)| order.iter().position(|(op, os)| op == p && os == s));
+        let step = if ui.key_pressed(Key::Down) { 1 } else if ui.key_pressed(Key::Up) { -1 } else { 0 };
+        if step != 0 {
+            let i = match at {
+                Some(i) => (i as isize + step).clamp(0, order.len() as isize - 1) as usize,
+                None => 0,
+            };
+            let (path, side) = order[i].clone();
+            self.change_sel.clear();
+            self.change_sel.insert((path.clone(), side as u8));
+            self.change_anchor = Some((path.clone(), side as u8));
+            self.detail = Detail::working(&self.repo, path, side);
+        }
+        if ui.key_pressed(Key::SelectAll) {
+            self.change_sel = order.iter().map(|(p, s)| (p.clone(), *s as u8)).collect();
+        }
+        // Chọn nhiều thì theo tập chọn, không thì file đang xem.
+        let picked: Vec<(String, WorkingSide)> = if self.change_sel.len() > 1 {
+            order.iter().filter(|(p, s)| self.change_sel.contains(&(p.clone(), *s as u8))).cloned().collect()
+        } else {
+            cur.into_iter().collect()
+        };
+        if picked.is_empty() {
+            return;
+        }
+        if ui.key_pressed(Key::Space) {
+            let (staged, other): (Vec<_>, Vec<_>) = picked.iter().cloned().partition(|(_, s)| *s == WorkingSide::Staged);
+            self.stage(other.into_iter().map(|(p, _)| p).collect());
+            self.unstage(staged.into_iter().map(|(p, _)| p).collect());
+        }
+        if ui.key_pressed(Key::Backspace) || ui.key_pressed(Key::Delete) {
+            let files: Vec<(String, WorkingSide)> = picked.into_iter().filter(|(_, s)| *s != WorkingSide::Staged).collect();
+            if !files.is_empty() {
+                let untracked = files.iter().filter(|(_, s)| *s == WorkingSide::Untracked).count();
+                self.confirm = Some((Confirm::Discard(files.into_iter().map(|(p, _)| p).collect(), untracked), false));
+            }
         }
     }
 
@@ -427,11 +513,10 @@ impl RepoTab {
                     let h = pt.size().1;
                     icon_v(pt, if open { IconName::ChevronDown } else { IconName::ChevronRight }, 8.0, h, 12.0, p.muted);
                     text_v(pt, font().bold(), 26.0, h, title, p.fg);
-                    if hov && matches!(*id, "branches" | "tags" | "stashes") {
-                        row_button(pt, IconName::Plus, 4.0, h, p.muted, None);
-                    }
+                    // Nút "+" luôn hiện như bản GPUI (mọi mục trừ không có hành động thêm).
+                    row_button(pt, IconName::Plus, 4.0, h, if hov { p.fg } else { p.muted }, None);
                 });
-                if matches!(*id, "branches" | "tags" | "stashes") && r.hit_right(4.0, 20.0) {
+                if r.hit_right(4.0, 20.0) {
                     act = Some(("add", id.to_string()));
                 } else if r.clicked() {
                     toggle = Some(*id);
@@ -486,6 +571,10 @@ impl RepoTab {
                             ui.context_menu(&r.r).children(|ui| {
                                 if ui.menu_item(t!("sidebar.menu.remote_fetch")).clicked() {
                                     act = Some(("fetch_remote", rm.name.clone()));
+                                }
+                                ui.menu_separator();
+                                if ui.menu_item(t!("sidebar.menu.remote_remove")).danger().clicked() {
+                                    act = Some(("remove_remote", rm.name.clone()));
                                 }
                             });
                             for b in self.refs.iter().filter(|r| r.kind == RefKind::Remote && r.name.starts_with(&format!("{}/", rm.name))) {
@@ -564,6 +653,10 @@ impl RepoTab {
                                 if ui.menu_item(t!("sidebar.menu.worktree_open")).disabled(cur).clicked() {
                                     act = Some(("open_worktree", w.path.display().to_string()));
                                 }
+                                ui.menu_separator();
+                                if ui.menu_item(t!("sidebar.menu.worktree_remove")).danger().disabled(cur || w.is_main).clicked() {
+                                    act = Some(("remove_worktree", w.path.display().to_string()));
+                                }
                             });
                         }
                     }
@@ -587,6 +680,8 @@ impl RepoTab {
             "add" => match name.as_str() {
                 "branches" => self.prompt = Some((Prompt::NewBranch { start: None }, String::new(), false)),
                 "tags" => self.prompt = Some((Prompt::NewTag { rev: "HEAD".into() }, String::new(), false)),
+                "remotes" => self.prompt = Some((Prompt::AddRemote, String::new(), false)),
+                "worktrees" => self.prompt = Some((Prompt::AddWorktree, String::new(), false)),
                 _ => self.prompt = Some((Prompt::Stash, String::new(), false)),
             },
             "checkout" | "checkout_tag" => self.checkout(name),
@@ -596,6 +691,8 @@ impl RepoTab {
             "force_push" => self.confirm = Some((Confirm::ForcePush(name), false)),
             "rename" => self.prompt = Some((Prompt::RenameBranch { old: name }, String::new(), false)),
             "delete" => self.confirm = Some((Confirm::DeleteBranch(name), false)),
+            "remove_remote" => self.confirm = Some((Confirm::RemoveRemote(name), false)),
+            "remove_worktree" => self.confirm = Some((Confirm::RemoveWorktree(PathBuf::from(name)), false)),
             "fetch_remote" => self.git(t!("repo.fetch.busy").into(), t!("repo.fetch.done").into(), move |r| r.fetch_remote(&name)),
             "track" => {
                 let local = name.split_once('/').map_or(name.clone(), |(_, b)| b.to_string());
@@ -618,6 +715,29 @@ impl RepoTab {
             "open_worktree" => self.open_requests.push(PathBuf::from(name)),
             _ => {}
         }
+    }
+
+    /// Bấm đúp commit (bản GPUI `history.rs:455`): đang ở đó thì báo; có nhánh local trỏ vào thì checkout nhánh;
+    /// chỉ có nhánh remote thì tạo nhánh theo dõi; không có nhánh nào mới hỏi checkout tách rời.
+    pub fn double_click_commit(&mut self, id: String) {
+        let head = self.status.head_oid.clone().unwrap_or_default();
+        let locals: Vec<&branchpad_core::git::GitRef> = self.refs.iter().filter(|r| r.kind == RefKind::Local && r.oid == id).collect();
+        if id == head && (self.status.branch.is_none() || locals.iter().any(|r| r.is_head)) {
+            let name = self.status.branch.clone().unwrap_or_else(|| id.chars().take(8).collect());
+            self.note(t!("history.checkout.already_on", name = name), false);
+            return;
+        }
+        if let Some(b) = locals.iter().find(|r| !r.is_head).or(locals.first()) {
+            let name = b.name.clone();
+            self.checkout(name);
+            return;
+        }
+        if let Some(r) = self.refs.iter().find(|r| r.kind == RefKind::Remote && r.oid == id && !r.name.ends_with("/HEAD")) {
+            let name = r.name.clone();
+            self.ref_action("track", name);
+            return;
+        }
+        self.confirm = Some((Confirm::CheckoutCommit(id), false));
     }
 
     /// Việc chọn ở menu commit (gọi từ lịch sử).
@@ -661,10 +781,11 @@ fn file_row(
     mark: char,
     side: WorkingSide,
     current: &Option<(String, WorkingSide)>,
+    sel_set: &std::collections::BTreeSet<(String, u8)>,
     buttons: &[IconName],
     acts: &mut Vec<FileAct>,
 ) {
-    let sel = current.as_ref().is_some_and(|(cp, cs)| *cp == e.path && *cs == side);
+    let sel = current.as_ref().is_some_and(|(cp, cs)| *cp == e.path && *cs == side) || sel_set.contains(&(e.path.clone(), side as u8));
     let (name, dir) = split_path(&e.path);
     let n = buttons.len() as f32;
     let r = row(ui, ("chg", &e.path, side as u8), ROW_H, sel, p, |pt, _| {
@@ -700,7 +821,9 @@ fn file_row(
         acts.push(FileAct::Select(e.path.clone(), side));
     }
     ui.context_menu(&r.r).children(|ui| {
-        if side == WorkingSide::Staged {
+        if mark == 'U' {
+            // File xung đột: xử lý ở khung xung đột, không stage / bỏ thay đổi từ menu (như bản GPUI).
+        } else if side == WorkingSide::Staged {
             if ui.menu_item(t!("sidebar.tip.unstage")).clicked() {
                 acts.push(FileAct::Unstage(e.path.clone()));
             }

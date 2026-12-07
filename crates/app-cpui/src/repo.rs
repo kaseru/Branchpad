@@ -44,6 +44,10 @@ pub enum Prompt {
     NewFolder { dir: PathBuf },
     RenameFile { path: PathBuf },
     Stash,
+    /// "tên url" rồi fetch remote đó.
+    AddRemote,
+    /// "đường dẫn [tên nhánh mới]".
+    AddWorktree,
 }
 
 /// Hộp hỏi lại trước thao tác khó hoàn tác.
@@ -57,7 +61,14 @@ pub enum Confirm {
     Trash(PathBuf),
     ForcePush(String),
     CheckoutCommit(String),
-    Discard(String, bool),
+    /// Các file, số file mới chưa theo dõi trong đó.
+    Discard(Vec<String>, usize),
+    /// Bỏ một đoạn của diff file đang làm (file, đoạn).
+    DiscardHunk(usize, usize),
+    RemoveRemote(String),
+    RemoveWorktree(PathBuf),
+    /// Pull khi có thay đổi chưa commit: nút chính = Stash & Pull, nút phụ = Pull luôn.
+    StashPull,
 }
 
 pub struct RepoTab {
@@ -100,6 +111,11 @@ pub struct RepoTab {
     pub quick_sel: usize,
     /// Repo cần mở thành tab mới (worktree).
     pub open_requests: Vec<PathBuf>,
+    /// File đang chọn ở tab Thay đổi (đường dẫn, phía: 0 unstaged / 1 staged / 2 untracked) và mốc chọn dải.
+    pub change_sel: std::collections::BTreeSet<(String, u8)>,
+    pub change_anchor: Option<(String, u8)>,
+    /// AI vừa xong trong lúc tab không được xem: `Some(ok)` = chấm trên tab repo.
+    pub unread: Option<bool>,
     /// Section đang thu gọn ở tab Git.
     pub collapsed: std::collections::BTreeSet<&'static str>,
 }
@@ -118,7 +134,7 @@ impl RepoTab {
         .ok();
         let tree = FileTree::new(&repo).unwrap_or_else(|_| FileTree::empty(&repo));
         let state = settings.repo_state.get(repo.workdir()).cloned().unwrap_or_default();
-        let mut chat = ChatApp::new(repo.workdir().to_path_buf());
+        let mut chat = ChatApp::with_settings(repo.workdir().to_path_buf(), settings.clone());
         chat.waker = Some(waker.clone());
         let mut collapsed = std::collections::BTreeSet::new();
         collapsed.insert("remotes");
@@ -162,6 +178,9 @@ impl RepoTab {
             all_files: Vec::new(),
             quick_sel: 0,
             open_requests: Vec::new(),
+            unread: None,
+            change_sel: std::collections::BTreeSet::new(),
+            change_anchor: None,
             collapsed,
             repo,
         };
@@ -170,6 +189,10 @@ impl RepoTab {
         for f in state.open_files.iter().filter(|f| f.is_file()) {
             let base = tab.git_base(f);
             tab.editor.open(f, base);
+        }
+        // Chọn lại file đang mở lúc tắt app.
+        if let Some(i) = state.active_file.as_ref().and_then(|a| tab.editor.tabs.iter().position(|t| t.path == *a)) {
+            tab.editor.active = i;
         }
         Ok(tab)
     }
@@ -188,6 +211,7 @@ impl RepoTab {
         match std::env::var("BRANCHPAD_DEMO").as_deref() {
             Ok("files") => self.side = SideTab::Files,
             Ok("git") => self.side = SideTab::Commits,
+            Ok("confirm") => self.confirm = Some((Confirm::DeleteBranch("feature/login".into()), false)),
             Ok("quick") => self.quick = Some(("rs".into(), false)),
             Ok("changes") => {
                 self.side = SideTab::Changes;
@@ -271,7 +295,10 @@ impl RepoTab {
         if !paths.is_empty() || git {
             self.refresh();
             self.tree.refresh_paths(&self.repo, paths.iter());
-            self.editor.reload_changed(&paths);
+            for name in self.editor.reload_changed(&paths) {
+                // AI đang chạy sửa file mà trình soạn còn sửa chưa lưu: báo trong khung chat như bản GPUI.
+                self.chat.warn_if_running(crate::t!("agent.warning.unsaved", file = &name));
+            }
             if git {
                 self.history.reload(&self.repo);
                 self.refresh_editor_bases();
@@ -281,7 +308,13 @@ impl RepoTab {
         }
         for d in self.jobs.finished() {
             match d.result {
-                Ok(()) => self.note(d.ok_text, false),
+                Ok(()) => {
+                    if d.ok_text == t!("repo.commit.done") {
+                        self.commit_msg.clear();
+                        self.amend = false;
+                    }
+                    self.note(d.ok_text, false)
+                }
                 Err(e) => self.note(e, true),
             }
             self.refresh();
@@ -292,6 +325,11 @@ impl RepoTab {
             self.detail.refresh_working(&self.repo);
         }
         self.chat.poll();
+        // AI xong một lượt: thanh thông báo + chấm trên tab repo (xanh xong / đỏ lỗi) như bản GPUI.
+        for (ok, text) in self.chat.take_finished() {
+            self.note(t!("agent.done.no_files", msg = &text), !ok);
+            self.unread = Some(ok);
+        }
     }
 
     fn handle_actions(&mut self, ui: &mut Ui<'_>) {
@@ -351,6 +389,20 @@ impl RepoTab {
         if ui.action(Command::Stash) {
             self.prompt = Some((Prompt::Stash, String::new(), false));
         }
+        if ui.action(Command::Commit) {
+            self.commit();
+        }
+        if ui.action(Command::SaveAll) {
+            if let Err(e) = self.editor.save_all() {
+                self.note(e, true);
+            }
+        }
+        if ui.action(Command::NextTab) {
+            self.editor.cycle(1);
+        }
+        if ui.action(Command::PrevTab) {
+            self.editor.cycle(-1);
+        }
         if ui.action(Command::Save) {
             if let Err(e) = self.editor.save_active() {
                 self.note(e, true);
@@ -382,7 +434,39 @@ impl RepoTab {
             self.note(t!("repo.pull.no_upstream"), true);
             return;
         }
-        self.git(t!("repo.pull.busy").into(), t!("repo.pull.done").into(), |r| r.pull(PullMode::Merge, false));
+        // Có thay đổi chưa commit (trừ file mới): hỏi "Stash & Pull" như bản GPUI.
+        let dirty = self.status.entries.iter().any(|e| e.is_staged() || e.is_unstaged());
+        if dirty {
+            self.confirm = Some((Confirm::StashPull, false));
+        } else {
+            self.pull_now(false);
+        }
+    }
+
+    /// Pull; `stash`: cất thay đổi trước rồi áp lại sau khi pull.
+    pub fn pull_now(&mut self, stash: bool) {
+        self.git(t!("repo.pull.busy").into(), t!("repo.pull.done").into(), move |r| {
+            if stash {
+                r.stash_push("Branchpad: Stash & Pull")?;
+                r.pull(PullMode::Merge, false)?;
+                r.stash_pop("stash@{0}")
+            } else {
+                r.pull(PullMode::Merge, false)
+            }
+        });
+    }
+
+    /// Remote mặc định: remote của upstream nhánh hiện tại, rồi `origin`, rồi remote đầu tiên.
+    pub fn default_remote(&self) -> Option<String> {
+        let remotes = self.repo.remotes().unwrap_or_default();
+        self.status
+            .upstream
+            .as_deref()
+            .and_then(|u| u.split_once('/'))
+            .map(|(r, _)| r.to_string())
+            .filter(|r| remotes.iter().any(|x| x.name == *r))
+            .or_else(|| remotes.iter().find(|r| r.name == "origin").map(|r| r.name.clone()))
+            .or_else(|| remotes.first().map(|r| r.name.clone()))
     }
 
     pub fn push(&mut self, force: bool) {
@@ -407,11 +491,11 @@ impl RepoTab {
 
     pub fn push_branch(&mut self, branch: String, force: bool) {
         let upstream = self.refs.iter().find(|r| r.name == branch).and_then(|r| r.upstream.clone());
-        let remotes = self.repo.remotes().unwrap_or_default();
+        let default = self.default_remote();
         let (remote, rb, set) = match upstream.as_deref().and_then(|u| u.split_once('/')) {
             Some((r, b)) => (r.to_string(), b.to_string(), false),
-            None => match remotes.first() {
-                Some(r) => (r.name.clone(), branch.clone(), true),
+            None => match default {
+                Some(r) => (r, branch.clone(), true),
                 None => {
                     self.note(t!("repo.push.no_remote"), true);
                     return;
@@ -467,11 +551,11 @@ impl RepoTab {
             return;
         }
         let amend = self.amend;
-        if self.jobs.run(&self.repo, t!("repo.commit.busy").into(), t!("repo.commit.done").into(), true, move |r| {
+        // Lời nhắn chỉ xoá khi commit xong (hook / lỗi thì giữ để sửa lại), xem `poll`.
+        if !self.jobs.run(&self.repo, t!("repo.commit.busy").into(), t!("repo.commit.done").into(), true, move |r| {
             r.commit(&msg, amend).map_err(|e| e.to_string())
         }) {
-            self.commit_msg.clear();
-            self.amend = false;
+            self.note(t!("repo.commit.busy"), false);
         }
     }
 
@@ -614,6 +698,7 @@ impl RepoTab {
 
     /// Thanh công cụ cột giữa (bản GPUI `repo_view/mod.rs:1129`): nhánh dạng viên bên trái, nút ghost bên phải.
     fn toolbar(&mut self, ui: &mut Ui<'_>) {
+        let (ai_busy, ai_wait) = (self.ai_running(), self.ai_waiting());
         let p = style::pal(ui);
         let branch = match (&self.status.branch, &self.status.head_oid) {
             (Some(b), _) => b.clone(),
@@ -642,7 +727,7 @@ impl RepoTab {
             ui.button("Stash").icon(IconName::Archive).small().ghost().tooltip(t!("repo.toolbar.stash_tooltip")).action(Command::Stash);
             ui.button("").icon(IconName::Refresh).small().ghost().tooltip(t!("repo.toolbar.refresh")).action(Command::Refresh);
             if !self.editor_visible() {
-                let b = ui.button("AI").icon(IconName::Sparkle).small().tooltip(t!("repo.toolbar.agent_tooltip"));
+                let b = ui.button(if ai_wait { "AI ●" } else { "AI" }).icon(if ai_busy { IconName::Loader } else { IconName::Sparkle }).small().tooltip(if ai_wait { t!("agent.permission.waiting") } else { t!("repo.toolbar.agent_tooltip") });
                 let b = if self.show_agent { b.outline() } else { b.ghost() };
                 b.action(Command::ToggleAgent);
             }
@@ -723,7 +808,35 @@ impl RepoTab {
 }
 
 impl RepoTab {
+    /// Trạng thái để mở lại đúng như lúc tắt app (bản GPUI `SavedState`).
+    pub fn saved_state(&self) -> branchpad_core::settings::RepoState {
+        let (agent_sessions, agent_active) = self.chat.open_session_ids();
+        branchpad_core::settings::RepoState {
+            open_files: self.editor.tabs.iter().map(|t| t.path.clone()).collect(),
+            active_file: self.editor.active_path().map(Path::to_path_buf),
+            show_agent: self.show_agent,
+            hide_editor: !self.show_editor,
+            sidebar: match self.side {
+                SideTab::Files => "files",
+                SideTab::Search => "search",
+                SideTab::Changes => "changes",
+                SideTab::Commits => "git",
+            }
+            .into(),
+            agent_sessions,
+            agent_active,
+        }
+    }
+
     pub fn show_agent_flag(&self) -> bool {
         self.show_agent
+    }
+
+    pub fn ai_running(&self) -> bool {
+        self.chat.is_running()
+    }
+
+    pub fn ai_waiting(&self) -> bool {
+        self.chat.waiting_permission()
     }
 }

@@ -367,7 +367,10 @@ impl ChatApp {
                         }
                     });
                     // Hàng dưới: chọn model / effort, gợi ý, Stop, Run. Panel hẹp thì nút gửi xuống dòng riêng.
-                    let empty = self.input.trim().is_empty();
+                    // Sau Dừng còn tin chờ: Gửi với ô trống gửi tin chờ kế tiếp (bản GPUI). Chưa dò xong / thiếu CLI thì khoá.
+                    let paused = !running && !self.sessions[i].queued.is_empty();
+                    let missing = self.detect.is_some() || self.binary(kind).is_none();
+                    let empty = (self.input.trim().is_empty() && !paused) || missing;
                     let buttons = |ui: &mut Ui<'_>, send: &mut bool, stop: &mut bool| {
                         if running {
                             *stop = ui.button(t!("agent.button.stop")).small().danger().clicked();
@@ -406,10 +409,16 @@ impl ChatApp {
                 s.stopping = true;
             }
         }
-        if send && !self.input.trim().is_empty() {
-            let prompt = std::mem::take(&mut self.input).trim().to_string();
-            self.show_history = false;
-            self.send(i, prompt, Some(ui.waker()));
+        if send {
+            let i = self.active;
+            if !self.input.trim().is_empty() {
+                let prompt = std::mem::take(&mut self.input).trim().to_string();
+                self.show_history = false;
+                self.send(i, prompt, Some(ui.waker()));
+            } else if !self.sessions[i].queued.is_empty() && !self.sessions[i].is_running() {
+                let next = self.sessions[i].queued.remove(0);
+                self.send(i, next, Some(ui.waker()));
+            }
         }
     }
 
@@ -520,7 +529,8 @@ pub fn row(ui: &mut Ui<'_>, s: &Session, start: usize, end: usize, running: bool
         Item::Warning(text) => notice(ui, false, c.warning, text, c),
         Item::Error(text) => notice(ui, false, c.danger, text, c),
         Item::TurnEnd { ok, text } => {
-            let color = if *ok { c.success } else { c.muted };
+            let stopped = text.starts_with(t!("agent.status.stopped"));
+            let color = if *ok { c.success } else if stopped { c.muted } else { c.danger };
             ui.row().w_fill().gap(8).items_center().children(|ui| {
                 ui.column().w_fill().h(1).bg(c.border).children(|_| {});
                 ui.row().px(8).py(2).gap(4).items_center().rounded_full().bg(color.alpha(0.14)).border(1, color.alpha(0.5)).children(|ui| {

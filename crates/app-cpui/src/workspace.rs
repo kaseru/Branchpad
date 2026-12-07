@@ -11,11 +11,21 @@ use crate::style::{self, BAR_H, XS};
 use crate::widgets::{self, fit, font_xs, icon_v, text_v};
 use crate::{t, Command};
 
+/// File cài đặt riêng của bản CPUI (xem `save_state`).
+pub const SETTINGS_FILE: &str = "settings-cpui.json";
+
 pub struct Workspace {
     settings: Settings,
     /// Repo chờ mở ở khung hình đầu (cần `Waker`).
     pending: Vec<PathBuf>,
     pub tabs: Vec<RepoTab>,
+    /// Tab chờ xác nhận đóng (chỉ số, đã mở hộp hỏi).
+    closing: Option<(usize, bool)>,
+    /// Repo đang chọn lúc tắt app (chọn lại sau khi mở hết).
+    restore_active: Option<PathBuf>,
+    /// Lần kiểm tra lưu gần nhất và nội dung đã lưu (chỉ ghi khi đổi).
+    saved_at: Option<std::time::Instant>,
+    saved_json: String,
     active: usize,
     errors: Vec<String>,
 }
@@ -23,7 +33,8 @@ pub struct Workspace {
 impl Workspace {
     pub fn new(settings: Settings, args: Vec<PathBuf>) -> Self {
         let pending = if args.is_empty() { settings.repos.clone() } else { args };
-        Self { settings, pending, tabs: Vec::new(), active: 0, errors: Vec::new() }
+        let restore_active = settings.active_repo.clone();
+        Self { settings, pending, tabs: Vec::new(), closing: None, active: 0, errors: Vec::new(), restore_active, saved_at: None, saved_json: String::new() }
     }
 
     pub fn open(&mut self, ui: &mut Ui<'_>, path: PathBuf) {
@@ -64,7 +75,64 @@ impl Workspace {
                 self.active = (self.active + n - 1) % n;
             }
             if ui.action(Command::CloseRepo) {
-                self.close(self.active);
+                self.ask_close(self.active);
+            }
+        }
+    }
+
+    /// Đóng tab repo: luôn hỏi trước (như bản GPUI); còn file chưa lưu thì cảnh báo đỏ.
+    fn ask_close(&mut self, i: usize) {
+        if i < self.tabs.len() {
+            self.closing = Some((i, false));
+        }
+    }
+
+    fn close_dialog(&mut self, ui: &mut Ui<'_>) {
+        let Some((i, opened)) = self.closing else { return };
+        let Some(tab) = self.tabs.get(i) else {
+            self.closing = None;
+            return;
+        };
+        if !opened {
+            ui.open_dialog("close-repo");
+            self.closing = Some((i, true));
+        }
+        let name = tab.name().to_string();
+        let unsaved = tab.editor.tabs.iter().any(|t| t.dirty());
+        let (title, detail) = if unsaved {
+            (t!("workspace.close.unsaved_title", name = &name), t!("workspace.close.unsaved_detail").to_string())
+        } else {
+            (t!("workspace.close.title", name = &name), t!("workspace.close.detail").to_string())
+        };
+        let dialog = ui.alert_dialog("close-repo", title).description(detail).confirm(t!("common.close"));
+        let dialog = if unsaved { dialog.danger() } else { dialog };
+        if dialog.confirmed() {
+            self.closing = None;
+            self.close(i);
+        } else if opened && !ui.is_dialog_open("close-repo") {
+            self.closing = None;
+        }
+    }
+
+    /// Ghi repo đang mở, repo đang chọn và trạng thái từng repo vào `settings-cpui.json` khi có thay đổi
+    /// (kiểm tra tối đa 2 lần / giây). File riêng để chạy song song với bản GPUI không ghi đè nhau.
+    fn save_state(&mut self) {
+        if std::env::var_os("BRANCHPAD_DEMO").is_some() || self.saved_at.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(500)) {
+            return;
+        }
+        self.saved_at = Some(std::time::Instant::now());
+        let mut s = self.settings.clone();
+        s.repos = self.tabs.iter().map(|t| t.workdir().to_path_buf()).collect();
+        s.active = self.active;
+        s.active_repo = self.tabs.get(self.active).map(|t| t.workdir().to_path_buf());
+        for t in &self.tabs {
+            s.repo_state.insert(t.workdir().to_path_buf(), t.saved_state());
+        }
+        let json = serde_json::to_string(&s).unwrap_or_default();
+        if json != self.saved_json {
+            match s.save_named(SETTINGS_FILE) {
+                Ok(()) => self.saved_json = json,
+                Err(e) => eprintln!("branchpad: cannot save settings: {e}"),
             }
         }
     }
@@ -88,6 +156,7 @@ impl Workspace {
             for (i, tab) in self.tabs.iter().enumerate() {
                 let active = i == self.active;
                 let name = tab.name().to_string();
+                let unread = tab.unread;
                 let w = 24.0 + 12.0 + 8.0 + name.chars().count() as f32 * 7.2 + 30.0;
                 let r = ui.key(tab.workdir(), |ui| {
                     ui.canvas(w.min(240.0), BAR_H).paint(|pt| {
@@ -102,6 +171,12 @@ impl Workspace {
                         let label = fit(pt, f, &name, w - 62.0);
                         text_v(pt, f, 32.0, h, &label, fg);
                         text_v(pt, font_xs(), w - 22.0, h, "×", p.muted);
+                        // Chấm báo AI xong (bản GPUI: 9 px, xanh #2BFF6E / đỏ #FF3B47, viền trắng).
+                        if let Some(ok) = unread {
+                            let c = cpui::Color::hex(if ok { 0x2bff6e } else { 0xff3b47 });
+                            pt.rounded(Rect::new(18.0, 4.0, 10.0, 10.0), 5.0, cpui::Color::hex(0xffffff).alpha(0.85));
+                            pt.rounded(Rect::new(19.0, 5.0, 8.0, 8.0), 4.0, c);
+                        }
                     })
                 });
                 let x = ui.input().pointer.map_or(-1.0, |(px, _)| px - r.rect().x);
@@ -124,7 +199,7 @@ impl Workspace {
             self.active = i;
         }
         if let Some(i) = close {
-            self.close(i);
+            self.ask_close(i);
         }
     }
 
@@ -151,12 +226,19 @@ impl App for Workspace {
         for path in std::mem::take(&mut self.pending) {
             self.open(ui, path);
         }
+        if opening {
+            if let Some(i) = self.restore_active.take().and_then(|a| self.tabs.iter().position(|t| t.workdir() == a)) {
+                self.active = i;
+            }
+        }
+        self.save_state();
         if opening && std::env::var_os("BRANCHPAD_DEMO").is_some() {
             if let Some(tab) = self.tabs.get_mut(self.active) {
                 tab.demo();
             }
         }
         self.handle_actions(ui);
+        self.close_dialog(ui);
         let mut close_errors = false;
         ui.column().fill().children(|ui| {
             self.tab_bar(ui);
@@ -183,6 +265,18 @@ impl App for Workspace {
             if i != self.active {
                 tab.poll();
             }
+        }
+        // Tab đang xem trong cửa sổ đang được chọn: đã đọc. Số tab có chấm hiện trên biểu tượng Dock.
+        if ui.window_focused() {
+            if let Some(tab) = self.tabs.get_mut(self.active) {
+                tab.unread = None;
+            }
+        }
+        let unread = self.tabs.iter().filter(|t| t.unread.is_some()).count();
+        if unread > 0 {
+            ui.set_badge(unread as u32);
+        } else {
+            ui.clear_badge();
         }
         let _ = widgets::DEFAULT_ROW_H;
     }
@@ -234,6 +328,30 @@ mod tests {
         ctx.frame(&mut target, &mut app);
         let opened = app.tabs[0].editor.active_path().map(|p| p.file_name().unwrap().to_string_lossy().into_owned());
         assert_eq!(opened.as_deref(), Some("a3.rs"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Đóng tab repo phải hỏi trước, không đóng ngay (bản GPUI `workspace.rs:465`).
+    #[test]
+    fn closing_repo_asks_first() {
+        let dir = std::env::temp_dir().join(format!("bp-close-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::process::Command::new("git").arg("-C").arg(&dir).args(["init", "-q"]).output().unwrap();
+        let mut app = Workspace::new(Settings::default(), vec![dir.clone()]);
+        let mut target = Offscreen::new(1200.0, 800.0, 1.0).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        ctx.frame(&mut target, &mut app);
+        app.ask_close(0);
+        for _ in 0..3 {
+            ctx.frame(&mut target, &mut app);
+        }
+        assert_eq!(app.tabs.len(), 1, "tab still open while the dialog asks");
+        assert!(app.closing.is_some(), "close dialog shown");
+        // Enter = xác nhận đóng.
+        ctx.input.push_key(Key::Enter);
+        ctx.frame(&mut target, &mut app);
+        ctx.frame(&mut target, &mut app);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -61,6 +61,8 @@ pub struct Session {
     pub record_id: String,
     pub created: i64,
     pub queued: Vec<String>,
+    /// Lượt vừa xong là do bấm Dừng (giữ hàng chờ lại, không gửi tiếp).
+    pub last_stopped: bool,
     /// Nhóm bước làm việc đang mở (theo chỉ số mục đầu nhóm); mặc định thu gọn.
     pub expanded: BTreeSet<usize>,
     /// Trạng thái ảo hoá danh sách chat.
@@ -110,6 +112,7 @@ impl Session {
             created: branchpad_core::now_unix(),
             queued: Vec::new(),
             expanded: BTreeSet::new(),
+            last_stopped: false,
             view: ChatView::default(),
         }
     }
@@ -174,6 +177,7 @@ impl Session {
                 self.run = None;
                 self.events = None;
                 let stopped = std::mem::take(&mut self.stopping);
+                self.last_stopped = stopped;
                 for item in &mut self.items {
                     match item {
                         Item::Permission { state: state @ PermState::Pending, .. } => *state = PermState::Expired,

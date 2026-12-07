@@ -52,6 +52,10 @@ cpui::actions! {
         NewBranch = "new_branch",
         Stash = "stash",
         NewFile = "new_file",
+        SaveAll = "save_all",
+        Commit = "commit",
+        NextTab = "next_tab",
+        PrevTab = "prev_tab",
     }
 }
 
@@ -81,6 +85,10 @@ fn keymap() -> Keymap {
         .bind("mod-b", Command::NewBranch)
         .bind("mod-alt-s", Command::Stash)
         .bind("mod-n", Command::NewFile)
+        .bind("mod-shift-s", Command::SaveAll)
+        .bind("mod-enter", Command::Commit)
+        .bind("ctrl-tab", Command::NextTab)
+        .bind("ctrl-shift-tab", Command::PrevTab)
 }
 
 fn main() -> Result<(), cpui::Error> {
@@ -94,7 +102,8 @@ fn main() -> Result<(), cpui::Error> {
             _ => paths.push(PathBuf::from(a)),
         }
     }
-    let settings = branchpad_core::Settings::load();
+    // Cài đặt riêng của bản CPUI nếu đã có, không thì đọc của bản GPUI (lần đầu chạy).
+    let settings = branchpad_core::Settings::load_named(workspace::SETTINGS_FILE).unwrap_or_else(branchpad_core::Settings::load);
     // Như bản GPUI: "Limit to 60 FPS" (mặc định bật). Màn 120–175 Hz khi cuộn vẽ gấp 2–3 lần mà mắt gần như
     // không thấy khác; vẽ bằng CPU nên tiết kiệm đáng kể.
     if settings.limit_frame_rate {

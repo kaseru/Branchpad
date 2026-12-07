@@ -45,6 +45,8 @@ pub struct Buffer {
     last: Option<(Instant, Kind)>,
     /// Tăng mỗi lần nội dung đổi (để biết cần tô màu / lưu lại).
     pub version: u64,
+    /// File gốc xuống dòng kiểu Windows (CRLF): lưu lại đúng kiểu đó.
+    pub crlf: bool,
 }
 
 fn is_word(c: char) -> bool {
@@ -53,8 +55,10 @@ fn is_word(c: char) -> bool {
 
 impl Buffer {
     pub fn from_text(text: &str) -> Self {
+        let crlf = text.contains("\r\n");
         let text = text.replace("\r\n", "\n");
         Self {
+            crlf,
             lines: text.split('\n').map(str::to_string).collect(),
             cur: Pos::default(),
             anchor: None,
@@ -68,6 +72,11 @@ impl Buffer {
 
     pub fn text(&self) -> String {
         self.lines.join("\n")
+    }
+
+    /// Nội dung để ghi ra đĩa: giữ kiểu xuống dòng của file gốc.
+    pub fn text_for_disk(&self) -> String {
+        if self.crlf { self.lines.join("\r\n") } else { self.text() }
     }
 
     // ---- Vùng chọn ----
@@ -579,6 +588,15 @@ mod tests {
         assert_eq!(b.find("foo", false, false), Some((Pos::new(0, 0), Pos::new(0, 3))));
         assert_eq!(b.replace_all_matches("foo", "bar", false), 3);
         assert_eq!(b.text(), "bar bar\nbar");
+    }
+
+    #[test]
+    fn keeps_crlf_line_endings() {
+        let mut b = Buffer::from_text("a\r\nb\r\n");
+        b.set_cursor(Pos::new(0, 1), false);
+        b.insert("x");
+        assert_eq!(b.text_for_disk(), "ax\r\nb\r\n");
+        assert_eq!(Buffer::from_text("a\nb").text_for_disk(), "a\nb");
     }
 
     #[test]

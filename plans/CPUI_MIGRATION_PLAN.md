@@ -166,4 +166,25 @@ crate app GPUI, `vendor/gpui`, `vendor/gpui-component`, bản thử `crates/chat
   nội dung mỗi khung nên CPUI vẽ lại cả cửa sổ mỗi khung). Vá `vendor/cpui`: giới hạn 60 khung/giây theo cài đặt
   "Limit to 60 FPS" (CPUI gốc xin 120 Hz). Đo (cuộn liên tục, màn 1×, panel AI mở): khoảng 18% một nhân, không
   tăng dần, về 0% khi ngừng cuộn.
+- Rà soát so với bản GPUI (07/12/2026, khoảng 110 chỗ khác). Đã sửa: hỏi trước khi đóng tab repo (đỏ khi còn file
+  chưa lưu); xoá nhánh có Delete / Force delete; hỏi trước khi bỏ đoạn; hộp xác nhận dùng đúng chữ của bản GPUI
+  (reset hard, xoá tag local / cả remote, xoá nhánh remote, force push, drop stash, xoá file, bỏ nhiều file);
+  Pull khi có thay đổi hỏi "Stash & Pull"; lời nhắn commit chỉ xoá khi commit xong; push nhánh mới chọn remote
+  như bản GPUI; file xung đột không có Stage / Discard; thêm / xoá remote và worktree; dải "đổi trên đĩa" (Reload /
+  Keep mine) và cảnh báo vào khung chat khi AI sửa file còn sửa dở; nút AI báo đang chạy / chờ quyền; hỏi Save /
+  Don't Save / Cancel khi đóng tab file; Save All; Ctrl+Tab; kết quả tìm mở đúng dòng; hàng chờ chat gửi tiếp cả khi
+  lượt lỗi; dòng trạng thái "chờ quyền" / "đang dừng"; lượt lỗi màu đỏ; khoá Gửi khi thiếu CLI; chấm AI xong trên
+  tab repo + số trên Dock + thông báo; lưu trạng thái vào `settings-cpui.json` (repo, tab, file, panel, phiên AI);
+  bấm đúp commit như bản GPUI; Copy hash có báo; nút Commit khoá khi chưa stage, Cmd+Enter; chọn nhiều file ở
+  Thay đổi (⌘ / ⇧-click, ↑ ↓, Space, ⌫, ⌘A); giữ CRLF khi lưu.
+- Còn thiếu so với bản GPUI:
+  - Cao: khung xử lý xung đột theo khối (Ours / Theirs / Both, lưu và đánh dấu đã xử lý).
+  - Trung bình: màn Cài đặt, thanh menu; rebase tương tác; tạo / áp patch; so sánh hai file; xem trước markdown;
+    xem ảnh; tab chỉ đọc cho file của commit cũ (bấm đúp file trong commit); file Untitled + Save As; tab xem trước
+    khi bấm một lần; tự lưu; kéo đổi thứ tự tab repo / tab file; mở thư mục chứa nhiều repo; kéo thả từ Finder; nhánh
+    gom thư mục theo "/"; bấm nhánh / tag nhảy tới commit; menu đầy đủ của nhánh trên commit; Stage hunk cho file
+    mới; Cmd+P nhận đường dẫn / `:dòng`; tìm trong thư mục chờ gõ xong + thu gọn kết quả; panel AI: "View diff" trên
+    thẻ file, màn thiếu CLI, đính kèm ảnh, trích dẫn, hạn mức gói, nút mở worktree, danh sách lịch sử có xoá / giờ,
+    danh sách model của agy.
+  - Thấp: các chi tiết hiển thị còn lại trong báo cáo rà soát (nhãn, trạng thái trống, tooltip, spinner trên nút).
 - Chưa làm: GĐ7, GĐ8.

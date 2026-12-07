@@ -117,6 +117,27 @@ impl Settings {
         }
     }
 
+    /// Đọc cài đặt từ một file khác trong thư mục cài đặt (bản CPUI dùng `settings-cpui.json` để không ghi đè
+    /// cài đặt của bản GPUI khi chạy song song). Chưa có / hỏng thì `None`.
+    pub fn load_named(file: &str) -> Option<Self> {
+        let path = dirs::config_dir()?.join("Branchpad").join(file);
+        let bytes = std::fs::read(&path).ok()?;
+        serde_json::from_slice(&bytes).map_err(|e| eprintln!("branchpad: ignoring corrupt settings {}: {e}", path.display())).ok()
+    }
+
+    /// Ghi cài đặt vào một file khác trong thư mục cài đặt (xem [`Settings::load_named`]).
+    pub fn save_named(&self, file: &str) -> io::Result<()> {
+        let dir = dirs::config_dir()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no config directory"))?
+            .join("Branchpad");
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join(file);
+        let json = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, json)?;
+        std::fs::rename(tmp, path)
+    }
+
     pub fn save(&self) -> io::Result<()> {
         let path = Self::path()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no config directory"))?;

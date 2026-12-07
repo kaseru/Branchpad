@@ -20,6 +20,8 @@ pub struct FileTab {
     pub view: CodeView,
     /// Phiên bản nội dung lúc lưu / mở (khác = chưa lưu).
     saved_version: u64,
+    /// File đổi trên đĩa trong lúc còn sửa chưa lưu: hiện dải "Reload / Keep mine" (bản GPUI).
+    pub conflict: bool,
 }
 
 impl FileTab {
@@ -68,8 +70,39 @@ impl Editor {
         }
         let text = String::from_utf8_lossy(&bytes).into_owned();
         let view = CodeView::new(&text, path, base);
-        self.tabs.push(FileTab { path: path.to_path_buf(), saved_version: view.buf.version, view });
+        self.tabs.push(FileTab { path: path.to_path_buf(), saved_version: view.buf.version, view, conflict: false });
         self.active = self.tabs.len() - 1;
+    }
+
+    /// Lưu mọi tab chưa lưu (Cmd+Shift+S). Trả về lỗi đầu tiên.
+    pub fn save_all(&mut self) -> Result<(), String> {
+        let keep = self.active;
+        let mut first = Ok(());
+        for i in 0..self.tabs.len() {
+            if self.tabs[i].dirty() {
+                self.active = i;
+                if let Err(e) = self.save_active() {
+                    first = first.and(Err(e));
+                }
+            }
+        }
+        self.active = keep;
+        first
+    }
+
+    /// Tab kế / trước (Ctrl+Tab / Ctrl+Shift+Tab).
+    pub fn cycle(&mut self, step: isize) {
+        let n = self.tabs.len() as isize;
+        if n > 0 {
+            self.active = ((self.active as isize + step).rem_euclid(n)) as usize;
+        }
+    }
+
+    /// Đưa con trỏ tới dòng `line` (từ 1) của tab đang chọn.
+    pub fn goto_line(&mut self, line: usize) {
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.view.goto(line);
+        }
     }
 
     pub fn active_path(&self) -> Option<&Path> {
@@ -78,7 +111,7 @@ impl Editor {
 
     pub fn save_active(&mut self) -> Result<(), String> {
         let Some(tab) = self.tabs.get_mut(self.active) else { return Ok(()) };
-        std::fs::write(&tab.path, tab.view.buf.text()).map_err(|e| t!("editor.error.save_failed", name = tab.name(), error = e))?;
+        std::fs::write(&tab.path, tab.view.buf.text_for_disk()).map_err(|e| t!("editor.error.save_failed", name = tab.name(), error = e))?;
         tab.saved_version = tab.view.buf.version;
         Ok(())
     }
@@ -102,15 +135,25 @@ impl Editor {
     }
 
     /// File đổi trên đĩa (app khác / AI sửa): tải lại nếu trong app chưa sửa.
-    pub fn reload_changed(&mut self, paths: &[PathBuf]) {
-        for tab in self.tabs.iter_mut().filter(|t| !t.dirty() && paths.contains(&t.path)) {
-            if let Ok(text) = std::fs::read_to_string(&tab.path) {
-                if text.replace("\r\n", "\n") != tab.view.buf.text() {
-                    tab.view.reload(&text);
-                    tab.saved_version = tab.view.buf.version;
+    /// Trả về tên các file đổi trên đĩa trong lúc còn sửa chưa lưu (không tải lại, hiện dải hỏi).
+    pub fn reload_changed(&mut self, paths: &[PathBuf]) -> Vec<String> {
+        let mut conflicts = Vec::new();
+        for tab in self.tabs.iter_mut().filter(|t| paths.contains(&t.path)) {
+            let Ok(text) = std::fs::read_to_string(&tab.path) else { continue };
+            if text.replace("\r\n", "\n") == tab.view.buf.text() {
+                continue;
+            }
+            if tab.dirty() {
+                if !tab.conflict {
+                    tab.conflict = true;
+                    conflicts.push(tab.name());
                 }
+            } else {
+                tab.view.reload(&text);
+                tab.saved_version = tab.view.buf.version;
             }
         }
+        conflicts
     }
 }
 
@@ -118,6 +161,7 @@ impl RepoTab {
     pub fn editor_pane(&mut self, ui: &mut Ui<'_>) {
         let p = style::pal(ui);
         let agent_on = self.show_agent_flag();
+        let (ai_busy, ai_wait) = (self.ai_running(), self.ai_waiting());
         let ed = &mut self.editor;
         for e in ed.errors.drain(..) {
             self.message = Some((e, crate::repo::MsgKind::Error));
@@ -161,7 +205,7 @@ impl RepoTab {
                 }
             });
             ui.row().h(32).px(4).gap(2).items_center().children(|ui| {
-                let b = ui.button("AI").icon(IconName::Sparkle).small().tooltip(t!("repo.toolbar.agent_tooltip"));
+                let b = ui.button(if ai_wait { "AI ●" } else { "AI" }).icon(if ai_busy { IconName::Loader } else { IconName::Sparkle }).small().tooltip(if ai_wait { t!("agent.permission.waiting") } else { t!("repo.toolbar.agent_tooltip") });
                 let b = if agent_on { b.outline() } else { b.ghost() };
                 b.action(crate::Command::ToggleAgent);
                 ui.button("").icon(IconName::PanelRight).small().ghost().tooltip(t!("editor.hide_tooltip")).action(crate::Command::ToggleEditor);
@@ -185,6 +229,25 @@ impl RepoTab {
         let mut save = false;
         let theme_id = style::theme_id();
         if let Some(tab) = ed.tabs.get_mut(ed.active) {
+            // File đổi trên đĩa khi còn sửa chưa lưu (bản GPUI `editor.rs:1559`).
+            if tab.conflict {
+                let (mut reload, mut keep) = (false, false);
+                ui.row().w_fill().px(12).py(6).gap(8).items_center().bg(p.warning.alpha(0.15)).children(|ui| {
+                    ui.text(t!("editor.conflict.message", name = tab.name())).text_size(style::XS).w_fill();
+                    reload = ui.button(t!("editor.conflict.reload")).small().clicked();
+                    keep = ui.button(t!("editor.conflict.keep")).small().ghost().clicked();
+                });
+                if reload {
+                    if let Ok(text) = std::fs::read_to_string(&tab.path) {
+                        tab.view.reload(&text);
+                        tab.saved_version = tab.view.buf.version;
+                    }
+                    tab.conflict = false;
+                }
+                if keep {
+                    tab.conflict = false;
+                }
+            }
             save |= tab.view.show(ui, &theme_id).save;
             // Thanh trạng thái: Ln, Col · số dòng · ngôn ngữ · UTF-8.
             ui.separator();
@@ -212,17 +275,47 @@ impl RepoTab {
                 ed.closing = Some((i, true));
             }
             let name = ed.tabs.get(i).map(FileTab::name).unwrap_or_default();
-            let discard = ui
-                .alert_dialog("close-file", t!("editor.close.save_title", name = name))
-                .description(t!("editor.close.save_detail"))
-                .confirm(t!("editor.close.dont_save"))
-                .danger()
-                .confirmed();
-            if discard {
-                ed.closing = None;
-                ed.close(i);
-            } else if !ui.is_dialog_open("close-file") {
-                ed.closing = None;
+            // Cancel / Don't Save / Save như bản GPUI (`editor.rs:994`): Save ghi file rồi đóng.
+            let mut answer = None;
+            ui.dialog("close-file").children(|ui| {
+                ui.column().w(440).gap(12).children(|ui| {
+                    ui.text(t!("editor.close.save_title", name = &name)).font_bold();
+                    ui.text(t!("editor.close.save_detail")).text_size(style::SM).muted();
+                    ui.row().w_fill().gap(8).children(|ui| {
+                        if ui.button(t!("editor.close.dont_save")).danger().clicked() {
+                            answer = Some(1);
+                        }
+                        ui.spacer();
+                        if ui.button(t!("common.cancel")).clicked() || ui.key_pressed(cpui::Key::Escape) {
+                            answer = Some(0);
+                        }
+                        if ui.button(t!("editor.close.save")).primary().clicked() || ui.key_pressed(cpui::Key::Enter) {
+                            answer = Some(2);
+                        }
+                    });
+                });
+            });
+            match answer {
+                Some(0) => {
+                    ed.closing = None;
+                    ui.close_dialog("close-file");
+                }
+                Some(1) => {
+                    ed.closing = None;
+                    ui.close_dialog("close-file");
+                    ed.close(i);
+                }
+                Some(_) => {
+                    ed.closing = None;
+                    ui.close_dialog("close-file");
+                    ed.active = i;
+                    match ed.save_active() {
+                        Ok(()) => ed.close(i),
+                        Err(e) => self.message = Some((e, crate::repo::MsgKind::Error)),
+                    }
+                }
+                None if opened && !ui.is_dialog_open("close-file") => ed.closing = None,
+                None => {}
             }
         }
     }

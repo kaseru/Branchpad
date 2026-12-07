@@ -398,26 +398,45 @@ impl ChatApp {
                     }
                 });
             }
-            // Ảnh đính kèm chờ gửi: thẻ tên ảnh có nút bỏ (bản GPUI hiện ảnh thu nhỏ).
+            // Ảnh đính kèm chờ gửi: ô ảnh thu nhỏ 72×56 có nút ✕ ở góc (như bản GPUI). Ảnh không giải
+            // mã được (gif, heic…) thì hiện thẻ tên file.
             let mut remove = None;
             if !self.images.is_empty() {
-                ui.flow().w_fill().gap(6).children(|ui| {
+                let thumbs = &mut self.thumbs;
+                ui.flow().w_fill().gap(8).children(|ui| {
                     for (k, img) in self.images.iter().enumerate() {
                         let name = img.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                         ui.key(("img", k), |ui| {
-                            ui.row().gap(4).pl(8).pr(2).py(2).items_center().rounded_lg().border(1, c.border).bg(c.bg).children(|ui| {
-                                ui.icon(IconName::Image).size(14).text_color(c.primary);
-                                ui.text(&name).text_size(XS).truncate().w(160);
-                                if ui.button("").icon(IconName::Close).small().ghost().tooltip(t!("agent.images.remove")).clicked() {
-                                    remove = Some(k);
-                                }
-                            });
+                            if let Some(bmp) = thumbs.get(img) {
+                                ui.stack().size(crate::thumb::W, crate::thumb::H).rounded_lg().overflow_hidden().border(1, c.border).bg(c.bg).children(|ui| {
+                                    ui.image(bmp).size(crate::thumb::W, crate::thumb::H).alt(&name);
+                                    // Nút bỏ: chấm tròn tối 18px góc trên phải, rê chuột thì đỏ.
+                                    ui.row().size(crate::thumb::W, crate::thumb::H).justify_end().items_start().p(3).children(|ui| {
+                                        let r = hot(ui, ("img-x", k), 18.0, 18.0, |p, hov| {
+                                            p.rounded(Rect::new(0.0, 0.0, 18.0, 18.0), 9.0, if hov { c.danger } else { Color::hex(0x000000).alpha(0.75) });
+                                            p.icon(IconName::Close, Rect::new(4.0, 4.0, 10.0, 10.0), Color::hex(0xffffff));
+                                        });
+                                        if r.clicked() {
+                                            remove = Some(k);
+                                        }
+                                    });
+                                });
+                            } else {
+                                ui.row().gap(4).pl(8).pr(2).py(2).items_center().rounded_lg().border(1, c.border).bg(c.bg).children(|ui| {
+                                    ui.icon(IconName::Image).size(14).text_color(c.primary);
+                                    ui.text(&name).text_size(XS).truncate().w(160);
+                                    if ui.button("").icon(IconName::Close).small().ghost().tooltip(t!("agent.images.remove")).clicked() {
+                                        remove = Some(k);
+                                    }
+                                });
+                            }
                         });
                     }
                 });
             }
             if let Some(k) = remove {
                 self.images.remove(k);
+                self.thumbs.retain(&self.images);
             }
             if let Some(e) = &self.image_error {
                 ui.text(e).text_size(XS).text_color(c.danger);

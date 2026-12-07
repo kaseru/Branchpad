@@ -207,7 +207,8 @@ impl Bitmap {
         (self.width, self.height)
     }
 
-    pub(crate) fn rgba(&self) -> &[u8] {
+    /// [Branchpad] Công khai: app tự cắt / thu nhỏ ảnh (thumbnail kiểu cover).
+    pub fn rgba(&self) -> &[u8] {
         &self.rgba
     }
 

@@ -14,6 +14,7 @@ pub mod icons;
 pub mod markdown;
 pub mod session;
 pub mod snapshot;
+pub mod thumb;
 pub mod view;
 
 use std::path::PathBuf;
@@ -68,6 +69,8 @@ pub struct ChatApp {
     pub images: Vec<PathBuf>,
     /// Lỗi đính kèm ảnh (file không phải ảnh, không lưu được ảnh dán).
     pub image_error: Option<String>,
+    /// Ảnh thu nhỏ của các ảnh đính kèm (giải mã một lần).
+    pub thumbs: thumb::Thumbs,
 }
 
 impl ChatApp {
@@ -120,6 +123,7 @@ impl ChatApp {
             panel_rect: cpui::Rect::new(0.0, 0.0, 0.0, 0.0),
             images: Vec::new(),
             image_error: None,
+            thumbs: thumb::Thumbs::default(),
             bench: None,
             bench_scroll: 0.0,
         }
@@ -640,6 +644,23 @@ mod tests {
         assert!(app.0.image_error.is_some(), "non-image reported");
         let joined = session::join_images("xem", &app.0.images);
         assert_eq!(session::split_images(&joined).1, vec![png]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Ảnh đính kèm hiện thành ô thu nhỏ (ảnh `BP_THUMB_SNAP` nếu đặt biến môi trường để xem bằng mắt).
+    #[test]
+    fn attached_images_show_thumbnails() {
+        let dir = std::env::temp_dir().join(format!("bp-thumb-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let icon = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/icon/icon.png");
+        let mut app = ChatApp::with_settings(dir.clone(), Settings::default());
+        let gif = dir.join("anim.gif");
+        std::fs::write(&gif, b"GIF89a").unwrap();
+        app.attach(vec![icon.clone(), gif.clone()]);
+        assert!(app.thumbs.get(&icon).is_some(), "png decoded");
+        assert!(app.thumbs.get(&gif).is_none(), "gif falls back to a name chip");
+        let out = std::env::var("BP_THUMB_SNAP").map(PathBuf::from).unwrap_or_else(|_| dir.join("t.png"));
+        snapshot::render(&mut app, 460.0, 600.0, true, &out, |_| false).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

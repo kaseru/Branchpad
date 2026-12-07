@@ -20,6 +20,9 @@ use crate::{first_line, truncate, AgentEvent, LineParser, RunOptions, ToolKind};
 pub(crate) fn command(opts: &RunOptions) -> Command {
     let mut cmd = Command::new(&opts.binary);
     cmd.args(["-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits"]);
+    // Công cụ chỉ đọc không hỏi quyền, kể cả file ngoài repo (ảnh chụp agent tự lưu ở /tmp…):
+    // đọc không đổi gì nên hộp hỏi chỉ làm phiền.
+    cmd.args(["--allowedTools", "Read", "Glob", "Grep", "LS", "NotebookRead"]);
     if opts.allow_shell {
         cmd.args(["--allowedTools", "Bash"]);
     }
@@ -357,6 +360,8 @@ mod tests {
         assert_eq!(lines[1]["message"]["content"], "fix \"it\"");
         let args: Vec<String> = command(&opts).get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert!(args.windows(2).any(|w| w == ["--permission-prompt-tool", "stdio"]));
+        // Đọc file (kể cả ngoài repo) không hỏi quyền.
+        assert!(args.windows(2).any(|w| w == ["--allowedTools", "Read"]));
 
         // Cho chạy shell: Bash được phép sẵn, thao tác khác vẫn hỏi trong chat.
         let opts = RunOptions { allow_shell: true, ..opts };

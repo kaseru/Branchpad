@@ -18,4 +18,4 @@ branchpad-agent.workspace = true
 branchpad-core.workspace = true
 serde_json.workspace = true
 # Ghim chính xác: CPUI mới ra (0.1.x), API còn đổi giữa các bản.
-cpui = "=0.1.4"
+cpui = { version = "=0.1.4", features = ["jpeg", "webp"] }

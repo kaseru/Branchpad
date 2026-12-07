@@ -22,4 +22,7 @@ Bản gốc: crate `cpui` 0.1.4 trên crates.io, dùng qua `[patch.crates-io]` t
 - `src/ui/popup.rs` (`Dialog::width`, `Dialog::top`): popup rộng tuỳ ý và đặt sát trên cửa sổ. Bản gốc cố định
   rộng 512 và luôn ở giữa; popup mở file nhanh (Cmd+P) rộng 580 như bản GPUI bị tràn nội dung ra ngoài mép.
 
+- `src/ui/image.rs` (`Bitmap::rgba`): công khai điểm ảnh RGBA để panel AI tự cắt giữa + thu nhỏ ảnh đính
+  kèm thành ô 72×56 (CPUI chưa có `object-fit: cover`).
+
 Lên phiên bản cpui mới: bỏ patch nếu bản mới đã có giới hạn frame, không thì chép lại các chỗ `[Branchpad]`.

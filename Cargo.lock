@@ -928,6 +928,23 @@ dependencies = [
  "branchpad-core",
  "cpui",
  "serde_json",
+ "tree-sitter",
+ "tree-sitter-bash",
+ "tree-sitter-c",
+ "tree-sitter-cpp",
+ "tree-sitter-css",
+ "tree-sitter-go",
+ "tree-sitter-html",
+ "tree-sitter-java",
+ "tree-sitter-javascript",
+ "tree-sitter-json",
+ "tree-sitter-python",
+ "tree-sitter-ruby",
+ "tree-sitter-rust",
+ "tree-sitter-swift",
+ "tree-sitter-toml-ng",
+ "tree-sitter-typescript",
+ "tree-sitter-yaml",
 ]
 
 [[package]]
@@ -1476,8 +1493,6 @@ dependencies = [
 [[package]]
 name = "cpui"
 version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a2dd6fefb1741c9b365a5ad60e6fa6cc2b48f3ac9d6be5d8bea434784e9ad3b3"
 dependencies = [
  "accesskit",
  "accesskit_winit",

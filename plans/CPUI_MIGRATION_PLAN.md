@@ -161,4 +161,9 @@ crate app GPUI, `vendor/gpui`, `vendor/gpui-component`, bản thử `crates/chat
   có ba câu mở đầu, màu theo theme của app.
 - Trình soạn cuộn bằng vùng cuộn của CPUI (trượt mượt, quán tính như khung chat), canvas cao bằng cả file, chỉ vẽ
   dòng quanh vùng thấy.
+- Gập dòng (mặc định bật như bản GPUI, Alt+Z bật / tắt), ↑↓ / PageUp / PageDown đi theo hàng hiển thị.
+- CPU khi cuộn: trình soạn vẽ thành các khối 64 hàng không đổi khi cuộn (trước đó một canvas cao cả file đổi
+  nội dung mỗi khung nên CPUI vẽ lại cả cửa sổ mỗi khung). Vá `vendor/cpui`: giới hạn 60 khung/giây theo cài đặt
+  "Limit to 60 FPS" (CPUI gốc xin 120 Hz). Đo (cuộn liên tục, màn 1×, panel AI mở): khoảng 18% một nhân, không
+  tăng dần, về 0% khi ngừng cuộn.
 - Chưa làm: GĐ7, GĐ8.

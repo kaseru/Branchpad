@@ -434,7 +434,8 @@ impl Buffer {
         self.move_to(p, select, false);
     }
 
-    /// Lên / xuống `n` dòng, giữ cột (theo số ký tự).
+    /// Lên / xuống `n` dòng, giữ cột (theo số ký tự). Trình soạn đi theo hàng hiển thị (`CodeView::vmove`).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn vertical(&mut self, n: isize, select: bool) {
         let want = *self.want.get_or_insert_with(|| self.lines[self.cur.line][..self.cur.col].chars().count());
         let line = (self.cur.line as isize + n).clamp(0, self.lines.len() as isize - 1) as usize;

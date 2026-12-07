@@ -95,6 +95,11 @@ fn main() -> Result<(), cpui::Error> {
         }
     }
     let settings = branchpad_core::Settings::load();
+    // Như bản GPUI: "Limit to 60 FPS" (mặc định bật). Màn 120–175 Hz khi cuộn vẽ gấp 2–3 lần mà mắt gần như
+    // không thấy khác; vẽ bằng CPU nên tiết kiệm đáng kể.
+    if settings.limit_frame_rate {
+        cpui::set_max_frame_rate(Some(60.0));
+    }
     // Theme như bản GPUI: theme chọn trong Cài đặt, "system" theo sáng / tối của macOS.
     let (light, dark) = style::init(&settings.theme);
     let font = settings.ui_font_size;

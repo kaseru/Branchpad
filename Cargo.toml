@@ -44,3 +44,5 @@ opt-level = 2
 [patch.crates-io]
 gpui-component = { path = "vendor/gpui-component" }
 gpui = { path = "vendor/gpui" }
+# cpui 0.1.4 vá: giới hạn frame / giây (xem vendor/cpui/BRANCHPAD.md).
+cpui = { path = "vendor/cpui" }

@@ -28,8 +28,11 @@ pub struct CodeView {
     hl_version: u64,
     /// Các dòng đã tô màu (vùng thấy ± một khoảng); cuộn ra ngoài thì tô lại.
     hl_range: std::ops::Range<usize>,
-    /// Chiều cao vùng soạn lần vẽ trước.
+    /// Chiều cao / bề rộng vùng soạn lần vẽ trước.
     view_h: f32,
+    view_w: f32,
+    /// Lần bấm chuột trước (thời điểm, x, y, số lần liên tiếp) để nhận bấm đúp / ba lần.
+    last_click: Option<(Instant, f32, f32, u32)>,
     /// Nội dung trong git (HEAD) để đánh dấu dòng; `None` = file mới / không theo dõi.
     base: Option<String>,
     marks: Vec<Option<LineMarkKind>>,
@@ -38,9 +41,8 @@ pub struct CodeView {
     /// Vị trí cuộn dọc đọc từ vùng cuộn của CPUI (trượt mượt, quán tính như khung chat).
     scroll_y: f32,
     scroll_x: f32,
-    /// Vùng cuộn và khối bọc (kích thước vùng nhìn thấy) của khung hình trước.
+    /// Vùng cuộn của khung hình trước.
     area: Option<Response>,
-    frame: Option<Response>,
     dragging: bool,
     /// Đưa con trỏ vào tầm nhìn ở khung hình tới.
     follow: bool,
@@ -53,7 +55,21 @@ pub struct CodeView {
     pub font_size: f32,
     pub read_only: bool,
     demo_done: bool,
+    /// Gập dòng dài theo bề rộng cột (bản GPUI mặc định bật; Alt+Z bật / tắt).
+    pub wrap: bool,
+    /// Hàng hiển thị: (dòng, byte đầu, byte cuối). Không gập thì mỗi dòng một hàng.
+    rows: Vec<(usize, usize, usize)>,
+    /// Hàng đầu của từng dòng trong `rows`.
+    line_row: Vec<usize>,
+    /// Cách gập từng dòng lần trước, theo mã băm nội dung (gõ phím chỉ tính lại dòng đổi).
+    row_cache: Vec<(u64, Vec<(usize, usize)>)>,
+    rows_key: (u64, u32, u32, bool),
+    /// Vị trí x muốn giữ khi đi lên / xuống theo hàng.
+    want_x: Option<f32>,
 }
+
+/// Số hàng mỗi khối canvas. Khối không đổi khi cuộn nên CPUI chỉ vẽ lại vùng trình soạn, không phải cả cửa sổ.
+const BLOCK: usize = 64;
 
 pub struct Events {
     pub save: bool,
@@ -85,6 +101,8 @@ impl CodeView {
             hl_version: u64::MAX,
             hl_range: 0..0,
             view_h: 800.0,
+            view_w: 600.0,
+            last_click: None,
             base,
             marks: Vec::new(),
             marks_version: u64::MAX,
@@ -92,7 +110,6 @@ impl CodeView {
             scroll_y: 0.0,
             scroll_x: 0.0,
             area: None,
-            frame: None,
             dragging: false,
             follow: false,
             focus: false,
@@ -103,6 +120,12 @@ impl CodeView {
             font_size: if size > 0.0 { size } else { 14.0 },
             read_only: false,
             demo_done: false,
+            wrap: true,
+            rows: Vec::new(),
+            line_row: Vec::new(),
+            row_cache: Vec::new(),
+            rows_key: (u64::MAX, 0, 0, false),
+            want_x: None,
         }
     }
 
@@ -135,8 +158,11 @@ impl CodeView {
     fn refresh(&mut self) {
         let v = self.buf.version;
         let lh = self.line_h();
-        let first = (self.scroll_y / lh) as usize;
-        let last = first + (self.view_h / lh) as usize + 2;
+        // Vùng thấy tính theo hàng hiển thị (gập dòng) của lần vẽ trước, đổi ra dòng.
+        let r0 = (self.scroll_y / lh) as usize;
+        let r1 = r0 + (self.view_h / lh) as usize + 2;
+        let line_of = |r: usize| self.rows.get(r.min(self.rows.len().saturating_sub(1))).map_or(r, |x| x.0);
+        let (first, last) = if self.rows.is_empty() { (r0, r1) } else { (line_of(r0), line_of(r1) + 1) };
         let covered = self.hl_range.start <= first && last <= self.hl_range.end;
         if self.hl_version != v || !covered {
             // Tô vùng thấy ± 100 dòng (cây cú pháp dựng tăng dần nên gõ phím vẫn nhanh).
@@ -173,35 +199,35 @@ impl CodeView {
         }
     }
 
-    /// Cột gần vị trí x nhất trong dòng.
-    fn col_at(&self, ui: &Ui<'_>, cw: f32, line: usize, x: f32) -> usize {
-        let l = &self.buf.lines[line];
-        let bounds: Vec<usize> = l.char_indices().map(|(i, _)| i).chain(std::iter::once(l.len())).collect();
-        let (mut lo, mut hi) = (0usize, bounds.len() - 1);
-        while lo < hi {
-            let mid = (lo + hi).div_ceil(2);
-            if self.x_of(ui, cw, line, bounds[mid]) <= x {
-                lo = mid;
-            } else {
-                hi = mid - 1;
-            }
-        }
-        // Gần ký tự sau hơn thì lấy ký tự sau.
-        if lo + 1 < bounds.len() {
-            let a = self.x_of(ui, cw, line, bounds[lo]);
-            let b = self.x_of(ui, cw, line, bounds[lo + 1]);
-            if x - a > (b - a) / 2.0 {
-                return bounds[lo + 1];
-            }
-        }
-        bounds[lo]
-    }
-
     pub fn show(&mut self, ui: &mut Ui<'_>, theme_id: &str) -> Events {
         let mut ev = Events { save: false };
         let p = style::pal(ui);
         if let Some(a) = self.area {
             self.scroll_y = ui.scroll_offset(&a);
+            // Đo hiệu năng: `BRANCHPAD_BENCH=edscroll` cuộn qua lại 30 px mỗi 16 ms.
+            let secs: u64 = std::env::var("BRANCHPAD_BENCH_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(u64::MAX);
+            thread_local!(static BEGIN: std::time::Instant = std::time::Instant::now());
+            let running = BEGIN.with(|b| b.elapsed().as_secs() < secs);
+            if running && std::env::var("BRANCHPAD_BENCH").as_deref() == Ok("edscroll") {
+                let max = (self.buf.lines.len() as f32 * self.line_h() - self.view_h).max(0.0);
+                thread_local!(static START: std::time::Instant = std::time::Instant::now());
+                let t = START.with(|s| s.elapsed().as_millis());
+                let phase = ((t / 16) as f64 * 30.0 % (2.0 * max.max(1.0) as f64)) as f32;
+                let y = if phase > max { 2.0 * max - phase } else { phase };
+                ui.set_scroll_offset(&a, y);
+                // Vẽ liên tục như lúc trượt quán tính của trackpad (tốc độ do frame clock quyết định).
+                ui.request_repaint();
+                thread_local!(static N: std::cell::Cell<(u128, u32)> = const { std::cell::Cell::new((0, 0)) });
+                N.with(|n| {
+                    let (t0, k) = n.get();
+                    if t - t0 >= 1000 {
+                        eprintln!("edscroll: {k} khung/s, offset {:.0}", self.scroll_y);
+                        n.set((t, 0));
+                    } else {
+                        n.set((t0, k + 1));
+                    }
+                });
+            }
         }
         // Chụp thử: `BRANCHPAD_DEMO_LINE=n` đưa con trỏ tới dòng n một lần.
         if self.buf.version == 0 && !self.demo_done {
@@ -220,141 +246,280 @@ impl CodeView {
         let digits = self.buf.lines.len().to_string().len().max(3) as f32;
         let gutter = digits * cw + 26.0;
         let text_x = gutter + 8.0;
+        let text_w = (self.view_w - text_x - 2.0 * cw).max(cw * 20.0);
+        self.layout(ui, cw, text_w);
         let syntax = palette(theme_id, p.dark);
         let sel = self.buf.selection();
         let cur = self.buf.cur;
-        let (sy, sx) = (self.scroll_y, self.scroll_x);
+        let (sy, sx) = (self.scroll_y, if self.wrap { 0.0 } else { self.scroll_x });
         let matches: Vec<(Pos, Pos)> = self.find.as_ref().map(|f| self.buf.find_all(&f.query, f.case)).unwrap_or_default();
         let focused = self.focus;
         let preedit = self.preedit.clone();
         let view_h = self.view_h;
-        let content_h = self.buf.lines.len() as f32 * lh + view_h * 0.5;
-        // Canvas cao bằng cả file, nằm trong vùng cuộn của CPUI; chỉ vẽ các dòng quanh vùng nhìn thấy.
-        let ((area, scroll), frame) = ui.column().w_fill().h_fill().children_with_response(|ui| {
-            ui.scroll().w_fill().h_fill().children_with_response(|ui| {
-        ui.canvas(Sizing::FILL, content_h).ime().focusable().paint(|pt| {
-            let (w, _) = pt.size();
-            let first = ((sy / lh).floor() as isize - 10).max(0) as usize;
-            let last = (((sy + view_h) / lh).ceil() as usize + 10).min(self.buf.lines.len());
-            let measure = |pt: &cpui::Painter<'_>, s: &str| -> f32 {
-                if s.is_ascii() && !s.contains('\t') {
-                    s.len() as f32 * cw
-                } else {
-                    pt.measure(font, &disp(s))
+        let nrows = self.rows.len();
+        let first_block = ((sy / lh) as usize / BLOCK).saturating_sub(1);
+        let last_block = (((sy + view_h) / lh) as usize / BLOCK + 2).min(nrows.div_ceil(BLOCK));
+        let fs = self.font_size;
+        // Ô nhận phím và chữ từ bộ gõ (focus ở đây; các khối chữ chỉ để vẽ).
+        let ime = ui.canvas(Sizing::FILL, 1).ime().focusable().paint(|pt| {
+            let (w, h) = pt.size();
+            pt.rect(Rect::new(0.0, 0.0, w, h), p.bg);
+        });
+        // Các khối `BLOCK` hàng trong vùng cuộn của CPUI (trượt mượt); khối ngoài tầm nhìn là khoảng trống.
+        let (scroll, frame) = ui.column().w_fill().h_fill().children_with_response(|ui| {
+            let (_, scroll) = ui.scroll().w_fill().h_fill().children_with_response(|ui| {
+                if first_block > 0 {
+                    ui.key("above", |ui| ui.column().w_fill().h(first_block as f32 * BLOCK as f32 * lh).children(|_| {}));
                 }
-            };
-            for li in first..last {
-                let y = li as f32 * lh;
-                let line = &self.buf.lines[li];
-                if li == cur.line && sel.is_none() {
-                    pt.rect(Rect::new(0.0, y, w, lh), p.hover.alpha(0.6));
+                for blk in first_block..last_block {
+                    let (r0, r1) = (blk * BLOCK, ((blk + 1) * BLOCK).min(nrows));
+                    let rows = &self.rows[r0..r1];
+                    ui.key(("blk", blk), |ui| {
+                        ui.canvas(Sizing::FILL, (r1 - r0) as f32 * lh).paint(|pt| {
+                            let (w, _) = pt.size();
+                            let measure = |pt: &cpui::Painter<'_>, s: &str| -> f32 {
+                                if s.is_ascii() && !s.contains('\t') {
+                                    s.len() as f32 * cw
+                                } else {
+                                    pt.measure(font, &disp(s))
+                                }
+                            };
+                            let ty = (lh - fs * 1.25) / 2.0;
+                            pt.rect(Rect::new(0.0, 0.0, gutter, (r1 - r0) as f32 * lh), p.bg);
+                            for (k, &(li, a, b)) in rows.iter().enumerate() {
+                                let y = k as f32 * lh;
+                                let line = &self.buf.lines[li];
+                                let last_of_line = b == line.len();
+                                if li == cur.line && sel.is_none() {
+                                    pt.rect(Rect::new(gutter, y, w - gutter, lh), p.hover.alpha(0.6));
+                                }
+                                let x_of = |pt: &cpui::Painter<'_>, c: usize| text_x - sx + measure(pt, &line[a..c.clamp(a, b)]);
+                                // Vùng chọn trong hàng.
+                                if let Some((sa, sb)) = sel.filter(|(sa, sb)| sa.line <= li && li <= sb.line) {
+                                    let ca = if sa.line == li { sa.col.max(a) } else { a };
+                                    let cb = if sb.line == li { sb.col.min(b) } else { b };
+                                    let tail = sb.line > li && last_of_line;
+                                    if ca < cb || (ca == cb && tail && ca <= b) || (sa.line < li && sb.line > li) {
+                                        let x0 = x_of(pt, ca);
+                                        let x1 = x_of(pt, cb) + if tail { cw * 0.6 } else { 0.0 };
+                                        pt.rect(Rect::new(x0, y, (x1 - x0).max(2.0), lh), p.primary.alpha(0.30));
+                                    }
+                                }
+                                for (ma, mb) in matches.iter().filter(|(ma, mb)| ma.line == li && ma.col < b && mb.col > a) {
+                                    let x0 = x_of(pt, ma.col);
+                                    let x1 = x_of(pt, mb.col);
+                                    pt.rounded(Rect::new(x0 - 1.0, y + 1.0, x1 - x0 + 2.0, lh - 2.0), 3.0, p.warning.alpha(0.35));
+                                }
+                                // Chữ theo đoạn tô màu, cắt theo hàng.
+                                let spans = self.spans.get(li).map(Vec::as_slice).unwrap_or(&[]);
+                                let mut at = a;
+                                let draw = |pt: &mut cpui::Painter<'_>, s0: usize, s1: usize, c: Color| {
+                                    let (s0, s1) = (s0.max(a), s1.min(b));
+                                    if s0 < s1 {
+                                        let x = x_of(pt, s0);
+                                        if x < w {
+                                            pt.text(font, (x, y + ty), disp(&line[s0..s1]), c);
+                                        }
+                                    }
+                                };
+                                for &(s0, s1, class) in spans {
+                                    let (s0, s1) = (s0 as usize, s1 as usize);
+                                    if s1 <= a || s0 >= b {
+                                        continue;
+                                    }
+                                    draw(pt, at, s0, p.fg);
+                                    draw(pt, s0, s1, syntax[class as usize]);
+                                    at = s1.max(at);
+                                }
+                                draw(pt, at, b, p.fg);
+                                // Số dòng chỉ ở hàng đầu của dòng.
+                                if a == 0 {
+                                    pt.rect(Rect::new(0.0, y, gutter, lh), p.bg);
+                                    let n = (li + 1).to_string();
+                                    let c = if li == cur.line { p.fg } else { p.muted.alpha(0.7) };
+                                    pt.text(font, (gutter - 14.0 - n.len() as f32 * cw, y + ty), &n, c);
+                                }
+                                match self.marks.get(li).copied().flatten() {
+                                    Some(LineMarkKind::Added) => pt.rect(Rect::new(gutter - 6.0, y, 4.0, lh), p.success),
+                                    Some(LineMarkKind::Modified) => pt.rect(Rect::new(gutter - 6.0, y, 4.0, lh), p.warning),
+                                    Some(LineMarkKind::Deleted) if a == 0 => pt.rect(Rect::new(gutter - 8.0, y - 2.0, 8.0, 4.0), p.danger),
+                                    _ => {}
+                                }
+                                // Con trỏ / chữ đang gõ dở: ở hàng chứa nó (cuối hàng gập thì sang hàng sau).
+                                let here = li == cur.line && cur.col >= a && (cur.col < b || last_of_line);
+                                if focused && here {
+                                    let x = x_of(pt, cur.col);
+                                    if !preedit.is_empty() {
+                                        let pw = pt.measure(font, &preedit);
+                                        pt.rect(Rect::new(x, y, pw, lh), p.bg);
+                                        pt.text(font, (x, y + ty), &preedit, p.fg);
+                                        pt.rect(Rect::new(x, y + lh - 3.0, pw, 1.0), p.fg);
+                                    } else {
+                                        pt.rect(Rect::new(x, y + 2.0, 2.0, lh - 4.0), p.primary);
+                                    }
+                                }
+                            }
+                        })
+                    });
                 }
-                // Vùng chọn.
-                if let Some((a, b)) = sel.filter(|(a, b)| a.line <= li && li <= b.line) {
-                    let ca = if a.line == li { a.col } else { 0 };
-                    let x0 = text_x - sx + measure(pt, &line[..ca]);
-                    let x1 = if b.line == li { text_x - sx + measure(pt, &line[..b.col]) } else { text_x - sx + measure(pt, line) + cw * 0.6 };
-                    pt.rect(Rect::new(x0, y, (x1 - x0).max(2.0), lh), p.primary.alpha(0.30));
-                }
-                // Chỗ khớp khi tìm.
-                for (a, b) in matches.iter().filter(|(a, _)| a.line == li) {
-                    let x0 = text_x - sx + measure(pt, &line[..a.col]);
-                    let x1 = text_x - sx + measure(pt, &line[..b.col]);
-                    pt.rounded(Rect::new(x0 - 1.0, y + 1.0, x1 - x0 + 2.0, lh - 2.0), 3.0, p.warning.alpha(0.35));
-                }
-                // Chữ theo đoạn tô màu.
-                let spans = self.spans.get(li).map(Vec::as_slice).unwrap_or(&[]);
-                let ty = y + (lh - self.font_size * 1.25) / 2.0;
-                let mut at = 0usize;
-                let draw = |pt: &mut cpui::Painter<'_>, a: usize, b: usize, c: Color| {
-                    if a < b {
-                        let x = text_x - sx + measure(pt, &line[..a]);
-                        if x < w {
-                            pt.text(font, (x, ty), disp(&line[a..b]), c);
-                        }
-                    }
-                };
-                for &(a, b, class) in spans {
-                    let (a, b) = (a as usize, b as usize);
-                    draw(pt, at, a, p.fg);
-                    draw(pt, a, b, syntax[class as usize]);
-                    at = b;
-                }
-                draw(pt, at, line.len(), p.fg);
-            }
-            // Cột số dòng (vẽ đè lên chữ đã cuộn ngang).
-            pt.rect(Rect::new(0.0, first as f32 * lh, gutter, (last - first) as f32 * lh), p.bg);
-            for li in first..last {
-                let y = li as f32 * lh;
-                let n = (li + 1).to_string();
-                let nw = n.len() as f32 * cw;
-                let c = if li == cur.line { p.fg } else { p.muted.alpha(0.7) };
-                pt.text(font, (gutter - 14.0 - nw, y + (lh - self.font_size * 1.25) / 2.0), &n, c);
-                match self.marks.get(li).copied().flatten() {
-                    Some(LineMarkKind::Added) => pt.rect(Rect::new(gutter - 6.0, y, 4.0, lh), p.success),
-                    Some(LineMarkKind::Modified) => pt.rect(Rect::new(gutter - 6.0, y, 4.0, lh), p.warning),
-                    Some(LineMarkKind::Deleted) => pt.rect(Rect::new(gutter - 8.0, y - 2.0, 8.0, 4.0), p.danger),
-                    None => {}
-                }
-            }
-            // Con trỏ và chữ đang gõ dở của bộ gõ.
-            if focused && cur.line >= first && cur.line < last {
-                let line = &self.buf.lines[cur.line];
-                let x = text_x - sx + measure(pt, &line[..cur.col]);
-                let y = cur.line as f32 * lh;
-                if !preedit.is_empty() {
-                    let pw = pt.measure(font, &preedit);
-                    pt.rect(Rect::new(x, y, pw, lh), p.bg);
-                    pt.text(font, (x, y + (lh - self.font_size * 1.25) / 2.0), &preedit, p.fg);
-                    pt.rect(Rect::new(x, y + lh - 3.0, pw, 1.0), p.fg);
-                } else {
-                    pt.rect(Rect::new(x, y + 2.0, 2.0, lh - 4.0), p.primary);
-                }
-            }
-        })
-            })
+                let below = nrows.saturating_sub(last_block * BLOCK) as f32 * lh + view_h * 0.5;
+                ui.key("below", |ui| ui.column().w_fill().h(below).children(|_| {}));
+            });
+            scroll
         });
         self.area = Some(scroll);
-        self.frame = Some(frame);
         if std::mem::take(&mut self.want_focus) {
-            ui.focus(&area);
+            ui.focus(&ime);
         }
-        self.focus = area.focused();
-        self.handle_mouse(ui, &area, &frame, &scroll, cw, lh, text_x);
-        if area.focused() {
-            ev.save |= self.handle_keys(ui, &area);
-        }
-        self.scroll(ui, &frame, &scroll, lh, cw, text_x);
+        self.focus = ime.focused();
         if frame.rect().h > 0.0 {
             self.view_h = frame.rect().h;
+            self.view_w = frame.rect().w;
         }
-        // Ô gợi ý của bộ gõ mở ngay chỗ con trỏ (toạ độ canvas đã tính cả vị trí cuộn).
-        let r = area.rect();
-        let cx = text_x - self.scroll_x + self.x_of(ui, cw, self.buf.cur.line, self.buf.cur.col);
-        let cy = self.buf.cur.line as f32 * lh;
-        ui.set_ime_caret(&area, Rect::new(r.x + cx, r.y + cy, 2.0, lh));
+        self.handle_mouse(ui, &ime, &frame, &scroll, cw, lh, text_x);
+        if ime.focused() {
+            ev.save |= self.handle_keys(ui, &ime, cw, lh, text_x);
+        }
+        self.scroll(ui, &frame, &scroll, lh, cw, text_x);
+        // Ô gợi ý của bộ gõ mở ngay chỗ con trỏ.
+        let v = frame.rect();
+        let row = self.row_of(self.buf.cur);
+        let (_, a, _) = self.rows.get(row).copied().unwrap_or((0, 0, 0));
+        let cx = text_x - sx + self.x_in(ui, cw, self.buf.cur.line, a, self.buf.cur.col);
+        let cy = row as f32 * lh - self.scroll_y;
+        ui.set_ime_caret(&ime, Rect::new(v.x + cx, v.y + cy, 2.0, lh));
         ev
     }
 
+    /// Chia các dòng thành hàng hiển thị theo bề rộng `max_w` (gập ở dấu cách nếu được).
+    fn layout(&mut self, ui: &Ui<'_>, cw: f32, max_w: f32) {
+        let key = (self.buf.version, max_w.to_bits(), self.font_size.to_bits(), self.wrap);
+        if key == self.rows_key && !self.rows.is_empty() {
+            return;
+        }
+        self.rows_key = key;
+        let font = self.font();
+        self.row_cache.resize(self.buf.lines.len(), (0, Vec::new()));
+        self.rows.clear();
+        self.line_row.clear();
+        for (li, line) in self.buf.lines.iter().enumerate() {
+            self.line_row.push(self.rows.len());
+            if !self.wrap {
+                self.rows.push((li, 0, line.len()));
+                continue;
+            }
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            std::hash::Hash::hash(line, &mut h);
+            std::hash::Hash::hash(&max_w.to_bits(), &mut h);
+            std::hash::Hash::hash(&self.font_size.to_bits(), &mut h);
+            let hash = std::hash::Hasher::finish(&h);
+            if self.row_cache[li].0 != hash || self.row_cache[li].1.is_empty() {
+                self.row_cache[li] = (hash, wrap_line(ui, font, cw, line, max_w));
+            }
+            for &(a, b) in &self.row_cache[li].1 {
+                self.rows.push((li, a, b));
+            }
+        }
+    }
+
+    /// Hàng hiển thị chứa vị trí `p`.
+    fn row_of(&self, p: Pos) -> usize {
+        let Some(&first) = self.line_row.get(p.line) else { return 0 };
+        let mut r = first;
+        while r + 1 < self.rows.len() && self.rows[r + 1].0 == p.line && self.rows[r + 1].1 <= p.col && p.col >= self.rows[r].2 {
+            r += 1;
+        }
+        r
+    }
+
+    /// x (tính từ đầu chữ) của cột `col` trong hàng bắt đầu ở byte `a` của dòng `line`.
+    fn x_in(&self, ui: &Ui<'_>, cw: f32, line: usize, a: usize, col: usize) -> f32 {
+        let l = &self.buf.lines[line];
+        let s = &l[a.min(col)..col];
+        if s.is_ascii() && !s.contains('\t') {
+            s.len() as f32 * cw
+        } else {
+            ui.font_system().measure(self.font(), &disp(s))
+        }
+    }
+
+    /// Vị trí gần x nhất trong hàng `row`.
+    fn pos_at(&self, ui: &Ui<'_>, cw: f32, row: usize, x: f32) -> Pos {
+        let Some(&(li, a, b)) = self.rows.get(row) else { return self.buf.cur };
+        let l = &self.buf.lines[li];
+        let bounds: Vec<usize> = l[a..b].char_indices().map(|(i, _)| a + i).chain(std::iter::once(b)).collect();
+        let (mut lo, mut hi) = (0usize, bounds.len() - 1);
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            if self.x_in(ui, cw, li, a, bounds[mid]) <= x {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        if lo + 1 < bounds.len() {
+            let xa = self.x_in(ui, cw, li, a, bounds[lo]);
+            let xb = self.x_in(ui, cw, li, a, bounds[lo + 1]);
+            if x - xa > (xb - xa) / 2.0 {
+                lo += 1;
+            }
+        }
+        // Hàng gập (không phải hàng cuối của dòng): không đặt con trỏ sau ký tự cuối, nó thuộc hàng sau.
+        let mut col = bounds[lo];
+        if col == b && b < l.len() && lo > 0 {
+            col = bounds[lo - 1];
+        }
+        Pos::new(li, col)
+    }
+
+    /// Lên / xuống `n` hàng hiển thị, giữ vị trí x.
+    fn vmove(&mut self, ui: &Ui<'_>, cw: f32, n: isize, select: bool) {
+        let row = self.row_of(self.buf.cur);
+        let (li, a, _) = self.rows[row];
+        let x = match self.want_x {
+            Some(x) => x,
+            None => self.x_in(ui, cw, li, a, self.buf.cur.col),
+        };
+        self.want_x = Some(x);
+        let target = (row as isize + n).clamp(0, self.rows.len() as isize - 1) as usize;
+        let p = if target == row {
+            if n < 0 { Pos::new(0, 0) } else { Pos::new(self.buf.lines.len() - 1, self.buf.lines.last().map_or(0, String::len)) }
+        } else {
+            self.pos_at(ui, cw, target, x)
+        };
+        let want = self.want_x;
+        self.buf.set_cursor(p, select);
+        self.want_x = want;
+    }
+
     #[allow(clippy::too_many_arguments)]
-    fn handle_mouse(&mut self, ui: &mut Ui<'_>, area: &Response, frame: &Response, scroll: &Response, cw: f32, lh: f32, text_x: f32) {
-        // `area` là canvas cả file (toạ độ đã tính vị trí cuộn), `frame` là vùng nhìn thấy.
-        let r = area.rect();
+    fn handle_mouse(&mut self, ui: &mut Ui<'_>, ime: &Response, frame: &Response, scroll: &Response, cw: f32, lh: f32, text_x: f32) {
         let v = frame.rect();
         let Some((px, py)) = ui.input().pointer else { return };
-        let (x, y) = (px - r.x, py - r.y);
+        let sx = if self.wrap { 0.0 } else { self.scroll_x };
         let at = |me: &Self, ui: &Ui<'_>| {
-            let line = ((y / lh).floor().max(0.0) as usize).min(me.buf.lines.len() - 1);
-            let col = me.col_at(ui, cw, line, (x - text_x + me.scroll_x).max(0.0));
-            Pos::new(line, col)
+            let row = (((py - v.y + me.scroll_y) / lh).floor().max(0.0) as usize).min(me.rows.len().saturating_sub(1));
+            me.pos_at(ui, cw, row, (px - v.x - text_x + sx).max(0.0))
         };
         let inside = px >= v.x && py >= v.y && px < v.x + v.w && py < v.y + v.h;
+        // Bấm nhiều lần: đếm theo khoảng thời gian và vị trí (các khối chữ là canvas thường).
         if ui.input().pressed && inside {
+            let now = Instant::now();
+            let near = self.last_click.is_some_and(|(t, x, y, _)| now - t < Duration::from_millis(400) && (x - px).abs() < 4.0 && (y - py).abs() < 4.0);
+            let clicks = if near { self.last_click.map_or(1, |c| c.3 + 1) } else { 1 };
+            self.last_click = Some((now, px, py, clicks));
             let p = at(self, ui);
-            let shift = ui.input().shift;
-            self.buf.set_cursor(p, shift);
-            self.dragging = true;
-            ui.focus(area);
+            match clicks {
+                2 => self.buf.select_word_at(p),
+                3 => self.buf.select_line(p.line),
+                _ => {
+                    let shift = ui.input().shift;
+                    self.buf.set_cursor(p, shift);
+                    self.dragging = true;
+                }
+            }
+            self.want_x = None;
+            ui.focus(ime);
         } else if self.dragging && ui.input().down {
             let p = at(self, ui);
             if self.buf.anchor.is_none() {
@@ -370,21 +535,10 @@ impl CodeView {
         if ui.input().released {
             self.dragging = false;
         }
-        match area.clicks() {
-            2 => {
-                let p = at(self, ui);
-                self.buf.select_word_at(p);
-            }
-            3 => {
-                let p = at(self, ui);
-                self.buf.select_line(p.line);
-            }
-            _ => {}
-        }
     }
 
     /// Phím khi trình soạn có focus. Trả về `true` khi cần lưu (Cmd+S).
-    fn handle_keys(&mut self, ui: &mut Ui<'_>, area: &Response) -> bool {
+    fn handle_keys(&mut self, ui: &mut Ui<'_>, area: &Response, cw: f32, lh: f32, _text_x: f32) -> bool {
         let shift = ui.input().shift;
         let cmd = ui.input().command;
         let k = |ui: &Ui<'_>, key: Key| ui.key_pressed_on(area, key);
@@ -410,14 +564,18 @@ impl CodeView {
         if k(ui, Key::WordRight) {
             self.buf.right(shift, true);
         }
-        let page = 30isize;
+        let page = ((self.view_h / lh) as isize - 2).max(1);
+        let vertical = k(ui, Key::Up) || k(ui, Key::Down) || k(ui, Key::PageUp) || k(ui, Key::PageDown);
+        if !vertical {
+            self.want_x = None;
+        }
         if k(ui, Key::Up) {
             if sc(ui, "alt-up") && !ro {
                 self.move_line(true);
             } else if cmd {
                 self.buf.doc_start(shift);
             } else {
-                self.buf.vertical(-1, shift);
+                self.vmove(ui, cw, -1, shift);
             }
         }
         if k(ui, Key::Down) {
@@ -426,14 +584,18 @@ impl CodeView {
             } else if cmd {
                 self.buf.doc_end(shift);
             } else {
-                self.buf.vertical(1, shift);
+                self.vmove(ui, cw, 1, shift);
             }
         }
         if k(ui, Key::PageUp) {
-            self.buf.vertical(-page, shift);
+            self.vmove(ui, cw, -page, shift);
         }
         if k(ui, Key::PageDown) {
-            self.buf.vertical(page, shift);
+            self.vmove(ui, cw, page, shift);
+        }
+        if sc(ui, "alt-z") {
+            self.wrap = !self.wrap;
+            self.scroll_x = 0.0;
         }
         if k(ui, Key::Home) {
             if cmd { self.buf.doc_start(shift) } else { self.buf.home(shift) }
@@ -550,12 +712,12 @@ impl CodeView {
     fn scroll(&mut self, ui: &mut Ui<'_>, frame: &Response, scroll: &Response, lh: f32, cw: f32, text_x: f32) {
         let r = frame.rect();
         let hover = ui.input().pointer.is_some_and(|(x, y)| x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h);
-        if hover {
+        if hover && !self.wrap {
             self.scroll_x += ui.input().scroll_x;
         }
         if self.follow && r.h > 0.0 {
             self.follow = false;
-            let cy = self.buf.cur.line as f32 * lh;
+            let cy = self.row_of(self.buf.cur) as f32 * lh;
             if cy < self.scroll_y {
                 ui.set_scroll_offset(scroll, cy);
             } else if cy + lh > self.scroll_y + r.h {
@@ -563,7 +725,9 @@ impl CodeView {
             }
             let cx = self.x_of(ui, cw, self.buf.cur.line, self.buf.cur.col);
             let room = r.w - text_x - 2.0 * cw;
-            if cx < self.scroll_x {
+            if self.wrap {
+                self.scroll_x = 0.0;
+            } else if cx < self.scroll_x {
                 self.scroll_x = (cx - 4.0 * cw).max(0.0);
             } else if cx > self.scroll_x + room {
                 self.scroll_x = cx - room;
@@ -652,6 +816,52 @@ impl CodeView {
         }
         self.goto = Some(text);
     }
+}
+
+/// Gập một dòng vào bề rộng `max_w`: trả về các khoảng byte (đầu, cuối). Ưu tiên ngắt sau dấu cách; từ dài
+/// hơn cả hàng thì ngắt giữa từ.
+fn wrap_line(ui: &Ui<'_>, font: Font, cw: f32, line: &str, max_w: f32) -> Vec<(usize, usize)> {
+    if line.is_empty() {
+        return vec![(0, 0)];
+    }
+    let simple = line.is_ascii() && !line.contains('\t');
+    if simple && line.len() as f32 * cw <= max_w {
+        return vec![(0, line.len())];
+    }
+    let width = |s: &str| if s.is_ascii() && !s.contains('\t') { s.len() as f32 * cw } else { ui.font_system().measure(font, &disp(s)) };
+    if width(line) <= max_w {
+        return vec![(0, line.len())];
+    }
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    while start < line.len() {
+        // Điểm ngắt xa nhất còn vừa hàng.
+        let mut fit = start;
+        let mut space = None;
+        for (i, c) in line[start..].char_indices() {
+            let end = start + i + c.len_utf8();
+            if width(&line[start..end]) > max_w {
+                break;
+            }
+            fit = end;
+            if c == ' ' {
+                space = Some(end);
+            }
+        }
+        if fit >= line.len() {
+            out.push((start, line.len()));
+            break;
+        }
+        let end = match space {
+            Some(sp) if sp > start => sp,
+            _ if fit > start => fit,
+            // Một ký tự còn rộng hơn hàng: vẫn lấy nó để không lặp mãi.
+            _ => start + line[start..].chars().next().map_or(1, char::len_utf8),
+        };
+        out.push((start, end));
+        start = end;
+    }
+    out
 }
 
 #[cfg(test)]

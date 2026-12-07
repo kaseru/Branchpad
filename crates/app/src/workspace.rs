@@ -516,6 +516,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Ảnh popup mở file nhanh (Cmd+P) để soát giao diện: `BP_QUICK_SNAP=/tmp/q.png cargo test -p branchpad quick_open_snapshot`.
+    #[test]
+    fn quick_open_snapshot() {
+        let Ok(out) = std::env::var("BP_QUICK_SNAP") else { return };
+        struct Host(Workspace, bool);
+        impl cpui::App for Host {
+            fn ui(&mut self, ui: &mut cpui::Ui<'_>) {
+                if !self.1 && !self.0.tabs.is_empty() {
+                    self.0.tabs[0].quick = Some((String::new(), false));
+                    self.0.tabs[0].quick_sel = 2;
+                    self.1 = true;
+                }
+                self.0.ui(ui);
+            }
+        }
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+        let mut app = Host(Workspace::new(Settings::default(), vec![repo]), false);
+        branchpad_chat::snapshot::render_with(&mut app, 1200.0, 760.0, Theme::dark(), std::path::Path::new(&out), |h| !h.1).unwrap();
+    }
+
     /// Mở lại repo ở luồng nền: khung đầu hiện màn chờ ngay, nạp xong thì tab đúng thứ tự và chọn lại repo cũ.
     #[test]
     fn background_restore_keeps_order_and_active() {

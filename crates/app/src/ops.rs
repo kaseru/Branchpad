@@ -369,10 +369,14 @@ impl RepoTab {
         self.quick_sel = self.quick_sel.min(n.saturating_sub(1));
         let mut sel = self.quick_sel;
         let mut moved = false;
-        ui.dialog("quick").children(|ui| {
-            ui.column().w(580).gap(8).children(|ui| {
-                ui.text("QUICK OPEN FILE (⌘P)").text_size(XS).font_bold().text_color(p.primary);
-                let r = ui.text_input(&mut query).placeholder(t!("sidebar.files.search")).icon(IconName::Search).autofocus().response();
+        // Như bản GPUI: hộp rộng 580 sát phía trên cửa sổ (không nhảy khi danh sách đổi dài ngắn).
+        ui.dialog("quick").width(580.0).top(56.0).children(|ui| {
+            ui.column().w_fill().gap(8).children(|ui| {
+                ui.row().gap(8).items_center().children(|ui| {
+                    ui.icon(IconName::File).size(16).text_color(p.primary);
+                    ui.text("QUICK OPEN FILE (⌘P)").text_size(XS).font_bold().text_color(p.primary);
+                });
+                let r = ui.text_input(&mut query).w_fill().placeholder(t!("overlay.quick_open.placeholder")).icon(IconName::Search).autofocus().response();
                 enter = r.submitted();
                 if r.changed() {
                     sel = 0;

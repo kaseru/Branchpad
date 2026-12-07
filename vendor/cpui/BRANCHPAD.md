@@ -19,4 +19,7 @@ Bản gốc: crate `cpui` 0.1.4 trên crates.io, dùng qua `[patch.crates-io]` t
   Ô soạn tin của panel AI đặt `accent` trùng nền thẻ để giấu viền ô nhập bên trong thẻ; trước đó con trỏ biến
   mất theo.
 
+- `src/ui/popup.rs` (`Dialog::width`, `Dialog::top`): popup rộng tuỳ ý và đặt sát trên cửa sổ. Bản gốc cố định
+  rộng 512 và luôn ở giữa; popup mở file nhanh (Cmd+P) rộng 580 như bản GPUI bị tràn nội dung ra ngoài mép.
+
 Lên phiên bản cpui mới: bỏ patch nếu bản mới đã có giới hạn frame, không thì chép lại các chỗ `[Branchpad]`.

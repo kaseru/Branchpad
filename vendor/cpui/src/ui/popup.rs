@@ -305,6 +305,8 @@ impl<'a> Ui<'a> {
             ui: self,
             id: dialog_id(key),
             title: None,
+            width: None,
+            top: None,
         }
     }
 
@@ -1127,6 +1129,9 @@ pub struct Dialog<'u, 'a> {
     ui: &'u mut Ui<'a>,
     id: Id,
     title: Option<Range<u32>>,
+    // [Branchpad] độ rộng riêng và vị trí sát trên (bảng lệnh / mở file nhanh).
+    width: Option<f32>,
+    top: Option<f32>,
 }
 
 impl<'a> Dialog<'_, 'a> {
@@ -1143,6 +1148,19 @@ impl<'a> Dialog<'_, 'a> {
     /// ```
     pub fn title(mut self, title: impl Display) -> Self {
         self.title = Some(self.ui.push_text(title));
+        self
+    }
+
+    /// [Branchpad] Độ rộng panel (logical px) thay cho mặc định 512.
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = Some(width);
+        self
+    }
+
+    /// [Branchpad] Đặt panel cách mép trên cửa sổ `y` px (căn giữa theo chiều ngang) thay vì giữa cửa sổ, để
+    /// panel không nhảy lên xuống khi nội dung đổi chiều cao (danh sách kết quả lọc).
+    pub fn top(mut self, y: f32) -> Self {
+        self.top = Some(y);
         self
     }
 
@@ -1170,7 +1188,12 @@ impl<'a> Dialog<'_, 'a> {
         if shown <= 0.0 {
             return None;
         }
-        let panel = ui.dialog_panel(ui.ctx.theme.wider(DIALOG_WIDTH), shown);
+        let mut panel = ui.dialog_panel(ui.ctx.theme.wider(self.width.unwrap_or(DIALOG_WIDTH)), shown);
+        if let Some(y) = self.top {
+            let (window, _) = ui.renderer.logical_size();
+            let w = ui.ctx.theme.wider(self.width.unwrap_or(DIALOG_WIDTH)).min(window - 2.0 * DIALOG_MARGIN).max(0.0);
+            panel.0 = Place::At(((window - w) / 2.0).max(DIALOG_MARGIN), y);
+        }
         let result = ui.modal(panel, (self.title, None), (open, shown), f).0;
         open.then_some(result)
     }

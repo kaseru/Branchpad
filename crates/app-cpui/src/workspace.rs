@@ -306,6 +306,44 @@ mod tests {
         typing(true);
     }
 
+    /// Như cửa sổ thật: ô trống lúc mở, phím đi kèm shortcut, gõ chữ qua `text`.
+    #[test]
+    fn quick_open_realistic_keys() {
+        let dir = std::env::temp_dir().join(format!("bp-quick2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::process::Command::new("git").arg("-C").arg(&dir).args(["init", "-q"]).output().unwrap();
+        for f in ["a1.rs", "a2.rs", "a3.rs", "b.txt"] {
+            std::fs::write(dir.join(f), "x").unwrap();
+        }
+        let mut app = Workspace::new(Settings::default(), vec![dir.clone()]);
+        let mut target = Offscreen::new(1440.0, 900.0, 1.0).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        ctx.frame(&mut target, &mut app);
+        app.tabs[0].quick = Some((String::new(), false));
+        for _ in 0..3 {
+            ctx.frame(&mut target, &mut app);
+        }
+        let press = |ctx: &mut Context, k: Key, name: &str| {
+            ctx.input.shortcuts.push(cpui::Shortcut::parse(name).unwrap());
+            ctx.input.push_key(k);
+        };
+        // Ô trống: vẫn phải có danh sách và ↓ chọn dòng kế.
+        press(&mut ctx, Key::Down, "down");
+        ctx.frame(&mut target, &mut app);
+        ctx.frame(&mut target, &mut app);
+        eprintln!("trống: quick_sel = {}", app.tabs[0].quick_sel);
+        assert_eq!(app.tabs[0].quick_sel, 1, "↓ với ô trống");
+        ctx.input.text = "a".into();
+        ctx.frame(&mut target, &mut app);
+        ctx.frame(&mut target, &mut app);
+        press(&mut ctx, Key::Down, "down");
+        ctx.frame(&mut target, &mut app);
+        ctx.frame(&mut target, &mut app);
+        assert_eq!(app.tabs[0].quick_sel, 1, "↓ sau khi gõ");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Cmd+P: gõ để lọc, ↓ hai lần, Enter mở đúng file thứ ba.
     #[test]
     fn quick_open_arrow_keys() {

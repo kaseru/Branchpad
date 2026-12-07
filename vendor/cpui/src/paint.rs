@@ -21,6 +21,8 @@ pub(crate) struct Ink {
     accent: Color,
     accent_hover: Color,
     accent_foreground: Color,
+    /// [Branchpad] Màu con trỏ ô nhập (`Theme::caret`, không đặt thì `accent`).
+    caret: Color,
     pub(crate) ring: Color,
     pub(crate) selection: Color,
     radius_sm: f32,
@@ -36,6 +38,7 @@ impl Ink {
             accent: theme.accent,
             accent_hover: theme.accent_hover,
             accent_foreground: theme.accent_foreground,
+            caret: theme.caret.unwrap_or(theme.accent),
             ring: theme.ring,
             selection: theme.selection,
             radius_sm: theme.radius_sm,
@@ -53,6 +56,7 @@ impl Hash for Ink {
             self.accent,
             self.accent_hover,
             self.accent_foreground,
+            self.caret,
             self.ring,
             self.selection,
         ];
@@ -396,7 +400,7 @@ fn paint_node<A: App>(
             if *focused {
                 let y = inner.y + caret_at.1;
                 let bar = Rect::new(caret_x, y + (line - m.ascent - m.descent) / 2.0, 1.5, line);
-                frame.rect_clipped(bar, 0.0, theme.accent, area);
+                frame.rect_clipped(bar, 0.0, theme.caret, area);
             }
         }
         Content::Check {

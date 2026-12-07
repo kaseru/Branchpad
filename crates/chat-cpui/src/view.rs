@@ -8,7 +8,7 @@ use branchpad_agent::{CliKind, ToolKind};
 use cpui::{Color, Font, IconName, Painter, Rect, Response, Sizing, Theme, Ui};
 
 use crate::icons;
-use crate::session::{Item, PermState, Session, ToolState};
+use crate::session::{self, Item, PermState, Session, ToolState};
 use crate::{t, ChatApp};
 
 /// Màu giao diện panel (app truyền vào theo theme; không có thì lấy từ theme CPUI).
@@ -327,6 +327,8 @@ impl ChatApp {
         field_theme.ring = c.card.alpha(0.0);
         // Viền ô nhập lúc focus pha từ `accent`: cũng đặt bằng nền thẻ (viền xanh vẽ ở thẻ bên ngoài).
         field_theme.accent = c.card;
+        // Con trỏ vẫn màu chính (bản vá `Theme::caret` trong vendor/cpui).
+        field_theme.caret = Some(c.primary);
         let wide = self.panel_w >= 480.0;
         let kind = self.sessions[i].cli;
         let models = self.models(kind);
@@ -348,10 +350,36 @@ impl ChatApp {
                     });
                 }
             }
+            // Ảnh đính kèm chờ gửi: thẻ tên ảnh có nút bỏ (bản GPUI hiện ảnh thu nhỏ).
+            let mut remove = None;
+            if !self.images.is_empty() {
+                ui.flow().w_fill().gap(6).children(|ui| {
+                    for (k, img) in self.images.iter().enumerate() {
+                        let name = img.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        ui.key(("img", k), |ui| {
+                            ui.row().gap(4).pl(8).pr(2).py(2).items_center().rounded_lg().border(1, c.border).bg(c.bg).children(|ui| {
+                                ui.icon(IconName::Image).size(14).text_color(c.primary);
+                                ui.text(&name).text_size(XS).truncate().w(160);
+                                if ui.button("").icon(IconName::Close).small().ghost().tooltip(t!("agent.images.remove")).clicked() {
+                                    remove = Some(k);
+                                }
+                            });
+                        });
+                    }
+                });
+            }
+            if let Some(k) = remove {
+                self.images.remove(k);
+            }
+            if let Some(e) = &self.image_error {
+                ui.text(e).text_size(XS).text_color(c.danger);
+            }
+            // Đang kéo file qua cửa sổ: viền thẻ soạn sáng lên để thả ảnh vào.
+            let hovering = ui.files_hovering();
             ui.column()
                 .w_fill()
                 .rounded(16)
-                .border(1, if focused { c.primary } else { c.border })
+                .border(1, if focused || hovering { c.primary } else { c.border })
                 .bg(c.card)
                 .shadow_sm()
                 .children(|ui| {
@@ -360,6 +388,12 @@ impl ChatApp {
                             ui.textarea(&mut self.input).multiline(3).placeholder(t!("agent.input.placeholder")).autofocus().response()
                         });
                         self.composer_focused = r.focused();
+                        // Cmd+V khi clipboard có ảnh (ảnh chụp màn hình…): đính kèm.
+                        if r.pasted() {
+                            if let Some(img) = ui.clipboard_image() {
+                                self.paste_image(img.png());
+                            }
+                        }
                         // CPUI 0.1.4: Enter trong ô nhiều dòng luôn chèn xuống dòng; Enter không kèm Shift thì gửi
                         // phần chữ đã cắt khoảng trắng.
                         if ui.key_pressed_on(&r, cpui::Key::Enter) && !ui.input().shift {
@@ -370,7 +404,7 @@ impl ChatApp {
                     // Sau Dừng còn tin chờ: Gửi với ô trống gửi tin chờ kế tiếp (bản GPUI). Chưa dò xong / thiếu CLI thì khoá.
                     let paused = !running && !self.sessions[i].queued.is_empty();
                     let missing = self.detect.is_some() || self.binary(kind).is_none();
-                    let empty = (self.input.trim().is_empty() && !paused) || missing;
+                    let empty = (self.input.trim().is_empty() && self.images.is_empty() && !paused) || missing;
                     let buttons = |ui: &mut Ui<'_>, send: &mut bool, stop: &mut bool| {
                         if running {
                             *stop = ui.button(t!("agent.button.stop")).small().danger().clicked();
@@ -411,8 +445,12 @@ impl ChatApp {
         }
         if send {
             let i = self.active;
-            if !self.input.trim().is_empty() {
-                let prompt = std::mem::take(&mut self.input).trim().to_string();
+            if !self.input.trim().is_empty() || !self.images.is_empty() {
+                let text = std::mem::take(&mut self.input).trim().to_string();
+                let images = std::mem::take(&mut self.images);
+                self.image_error = None;
+                // Ảnh ghi ở cuối tin (định dạng bản GPUI); đang chạy thì cả tin + ảnh vào hàng chờ.
+                let prompt = if images.is_empty() { text } else { session::join_images(&text, &images) };
                 self.show_history = false;
                 self.send(i, prompt, Some(ui.waker()));
             } else if !self.sessions[i].queued.is_empty() && !self.sessions[i].is_running() {
@@ -494,9 +532,23 @@ pub fn row(ui: &mut Ui<'_>, s: &Session, start: usize, end: usize, running: bool
     }
     match it {
         Item::User(text) => {
+            let (text, images) = crate::session::split_images(text);
             ui.row().w_fill().justify_end().children(|ui| {
-                ui.column().max_w((width * 0.85).max(120.0)).px(14).py(10).rounded(12).bg(c.primary.alpha(0.12)).border(1, c.primary.alpha(0.25)).children(|ui| {
-                    ui.text(text).text_size(SM).selectable();
+                ui.column().max_w((width * 0.85).max(120.0)).px(14).py(10).gap(6).rounded(12).bg(c.primary.alpha(0.12)).border(1, c.primary.alpha(0.25)).children(|ui| {
+                    if !text.is_empty() {
+                        ui.text(&text).text_size(SM).selectable();
+                    }
+                    if !images.is_empty() {
+                        ui.flow().gap(4).children(|ui| {
+                            for img in &images {
+                                let name = img.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                                ui.row().gap(4).px(6).py(2).items_center().rounded_md().bg(c.bg.alpha(0.6)).children(|ui| {
+                                    ui.icon(IconName::Image).size(12).text_color(c.primary);
+                                    ui.text(name).text_size(XS);
+                                });
+                            }
+                        });
+                    }
                 });
             });
         }

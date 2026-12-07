@@ -254,6 +254,40 @@ impl Session {
     }
 }
 
+/// Dòng mở đầu khối ảnh đính kèm ở cuối tin nhắn (cùng định dạng bản GPUI để lịch sử phiên dùng chung).
+pub const IMAGES_MARKER: &str = "[Attached images: open each file to view it]";
+
+pub fn is_image_file(path: &Path) -> bool {
+    path.is_file()
+        && path.extension().is_some_and(|e| {
+            matches!(e.to_string_lossy().to_lowercase().as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tiff" | "heic")
+        })
+}
+
+/// Thêm khối ảnh đính kèm vào cuối tin nhắn: `[Attached images…]` + mỗi ảnh một dòng `- /đường/dẫn`.
+pub fn join_images(text: &str, images: &[PathBuf]) -> String {
+    let list: Vec<String> = images.iter().map(|p| format!("- {}", p.display())).collect();
+    let text = text.trim_end();
+    let sep = if text.is_empty() { "" } else { "\n\n" };
+    format!("{text}{sep}{IMAGES_MARKER}\n{}", list.join("\n"))
+}
+
+/// Tách khối ảnh đính kèm ở cuối tin nhắn: (phần chữ, danh sách ảnh).
+pub fn split_images(text: &str) -> (String, Vec<PathBuf>) {
+    let Some(at) = text.rfind(IMAGES_MARKER) else {
+        return (text.to_string(), Vec::new());
+    };
+    if at > 0 && !text[..at].ends_with('\n') {
+        return (text.to_string(), Vec::new());
+    }
+    let images = text[at + IMAGES_MARKER.len()..]
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("- "))
+        .map(|p| PathBuf::from(p.trim()))
+        .collect();
+    (text[..at].trim_end().to_string(), images)
+}
+
 fn new_record_id(id: u64) -> String {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -444,6 +478,14 @@ mod tests {
         assert_eq!(pretty_model("claude-haiku-5-5"), "Claude Haiku 5.5");
         assert_eq!(pretty_model("claude-opus-4-8[1m]"), "Claude Opus 4.8 (1M)");
         assert_eq!(pretty_model("gpt-5.1-codex"), "GPT-5.1-Codex");
+    }
+
+    #[test]
+    fn images_round_trip() {
+        let imgs = vec![PathBuf::from("/a/b.png"), PathBuf::from("/c d.jpg")];
+        let joined = join_images("xem ảnh", &imgs);
+        assert_eq!(split_images(&joined), ("xem ảnh".to_string(), imgs.clone()));
+        assert_eq!(split_images(&join_images("", &imgs)).1, imgs);
     }
 
     #[test]

@@ -62,6 +62,12 @@ pub struct ChatApp {
     pub finished_turns: Vec<(bool, String)>,
     /// Bề rộng panel lần vẽ trước (ẩn bớt chữ khi hẹp).
     pub panel_w: f32,
+    /// Vùng panel trên cửa sổ (nhận ảnh kéo thả vào).
+    pub panel_rect: cpui::Rect,
+    /// Ảnh đính kèm chờ gửi cùng tin nhắn kế tiếp (kéo thả từ Finder / dán Cmd+V).
+    pub images: Vec<PathBuf>,
+    /// Lỗi đính kèm ảnh (file không phải ảnh, không lưu được ảnh dán).
+    pub image_error: Option<String>,
 }
 
 impl ChatApp {
@@ -111,6 +117,9 @@ impl ChatApp {
             composer_focused: false,
             finished_turns: Vec::new(),
             panel_w: 400.0,
+            panel_rect: cpui::Rect::new(0.0, 0.0, 0.0, 0.0),
+            images: Vec::new(),
+            image_error: None,
             bench: None,
             bench_scroll: 0.0,
         }
@@ -222,13 +231,14 @@ impl ChatApp {
             effort,
             allow_shell: self.settings.agent_allow_shell,
             ask_permissions: kind == CliKind::Claude,
-            images: Vec::new(),
+            images: session::split_images(&prompt).1.into_iter().filter(|p| p.is_file()).collect(),
             oauth_token: if kind == CliKind::Claude { self.token.clone() } else { None },
         };
         let waker = waker.or_else(|| self.waker.clone());
         let s = &mut self.sessions[i];
         if s.title.is_empty() {
-            let first = prompt.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or(t!("agent.session.new"));
+            let shown = session::split_images(&prompt).0;
+            let first = shown.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or(t!("agent.images.title"));
             s.title = first.chars().take(40).collect();
         }
         s.run_dir = workdir;
@@ -321,6 +331,28 @@ impl ChatApp {
         std::mem::take(&mut self.finished_turns)
     }
 
+    /// Thêm ảnh đính kèm; file không phải ảnh thì báo.
+    pub fn attach(&mut self, paths: Vec<PathBuf>) {
+        let (ok, bad): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| session::is_image_file(p));
+        self.image_error = (!bad.is_empty()).then(|| t!("agent.images.not_image").to_string());
+        for p in ok {
+            if !self.images.contains(&p) {
+                self.images.push(p);
+            }
+        }
+    }
+
+    /// Ảnh trong clipboard (Cmd+V): lưu PNG vào thư mục đính kèm rồi đính kèm.
+    pub fn paste_image(&mut self, png: &[u8]) {
+        let Some(dir) = agent_history::attachments_dir() else { return };
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
+        let path = dir.join(format!("paste-{stamp:x}.png"));
+        match std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, png)) {
+            Ok(()) => self.attach(vec![path]),
+            Err(e) => self.image_error = Some(t!("agent.images.save_failed", e = e)),
+        }
+    }
+
     /// Có phiên đang chạy (hiện vòng xoay trên nút AI khi panel ẩn).
     pub fn is_running(&self) -> bool {
         self.sessions.iter().any(Session::is_running)
@@ -370,6 +402,16 @@ impl ChatApp {
         });
         if frame.rect().w > 0.0 {
             self.panel_w = frame.rect().w;
+            self.panel_rect = frame.rect();
+        }
+        // Ảnh kéo từ Finder thả vào panel (cả khi AI đang chạy: gửi kèm tin nhắn xếp hàng).
+        let dropped = ui.dropped_files().to_vec();
+        if !dropped.is_empty() {
+            let r = self.panel_rect;
+            let over = ui.input().pointer.is_none_or(|(x, y)| x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h);
+            if over {
+                self.attach(dropped);
+            }
         }
     }
 }
@@ -560,3 +602,43 @@ fn chat_rows(items: &[Item]) -> Vec<(usize, usize)> {
     rows
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cpui::{Context, Offscreen, Theme};
+
+    struct Host(ChatApp);
+
+    impl App for Host {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            self.0.show(ui);
+        }
+    }
+
+    /// Kéo thả ảnh vào panel: nhận ảnh, file khác thì báo; gửi kèm theo định dạng bản GPUI.
+    #[test]
+    fn dropping_images_attaches_them() {
+        let dir = std::env::temp_dir().join(format!("bp-img-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("shot.png");
+        std::fs::write(&png, b"\x89PNG").unwrap();
+        let txt = dir.join("note.txt");
+        std::fs::write(&txt, "x").unwrap();
+        let mut app = Host(ChatApp::with_settings(dir.clone(), Settings::default()));
+        let mut target = Offscreen::new(420.0, 700.0, 1.0).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        ctx.frame(&mut target, &mut app);
+        ctx.frame(&mut target, &mut app);
+        ctx.input.pointer = Some((200.0, 400.0));
+        ctx.input.dropped = vec![png.clone(), txt];
+        ctx.frame(&mut target, &mut app);
+        ctx.input.dropped.clear();
+        ctx.frame(&mut target, &mut app);
+        assert_eq!(app.0.images, vec![png.clone()]);
+        assert!(app.0.image_error.is_some(), "non-image reported");
+        let joined = session::join_images("xem", &app.0.images);
+        assert_eq!(session::split_images(&joined).1, vec![png]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

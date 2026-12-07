@@ -113,6 +113,9 @@ pub struct Theme {
     pub motion: f32,
     /// Disabled opacity (0–1).
     pub disabled_opacity: f32,
+    /// [Branchpad] Màu con trỏ ô nhập; `None` = `accent`. Ô nhập đặt `accent` trùng nền để giấu viền (ô soạn
+    /// tin dạng thẻ) vẫn có con trỏ.
+    pub caret: Option<Color>,
 }
 
 impl Theme {
@@ -250,6 +253,7 @@ impl Theme {
             spacing: 8.0,
             motion: 0.12,
             disabled_opacity: 0.5,
+            caret: None,
         }
     }
 

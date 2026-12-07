@@ -15,4 +15,8 @@ Bản gốc: crate `cpui` 0.1.4 trên crates.io, dùng qua `[patch.crates-io]` t
 - `src/caret_blink.rs` + `src/ui/text_input/editor.rs` (`element`): con trỏ ô nhập nhấp nháy 530 ms (bản gốc đứng
   yên), hiện liền khi gõ / di chuyển / bấm. `cpui::caret_visible(ui)` để widget tự vẽ (trình soạn) nháy cùng nhịp.
 
+- `src/theme.rs` (`Theme::caret`) + `src/paint.rs` (`Ink::caret`): màu con trỏ ô nhập riêng, mặc định `accent`.
+  Ô soạn tin của panel AI đặt `accent` trùng nền thẻ để giấu viền ô nhập bên trong thẻ; trước đó con trỏ biến
+  mất theo.
+
 Lên phiên bản cpui mới: bỏ patch nếu bản mới đã có giới hạn frame, không thì chép lại các chỗ `[Branchpad]`.

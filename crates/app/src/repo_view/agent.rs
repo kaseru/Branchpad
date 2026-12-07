@@ -2862,6 +2862,53 @@ fn branchpad_short(s: &str, max: usize) -> String {
     }
 }
 
+// ---- Đo hiệu năng (`BRANCHPAD_BENCH`, xem `branchpad_agent::bench`) ----
+
+impl RepoView {
+    /// Chạy kịch bản đo trên phiên AI đang chọn: gõ / AI trả lời / cuộn theo nhịp cố định.
+    pub(super) fn start_agent_bench(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use branchpad_agent::bench::Scenario;
+        let Some(sc) = Scenario::from_env() else { return };
+        self.show_agent = true;
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(Scenario::WARMUP).await;
+            let mut n = 0u64;
+            loop {
+                cx.background_executor().timer(sc.tick()).await;
+                if this.update_in(cx, |this, window, cx| this.agent_bench_tick(sc, n, window, cx)).is_err() {
+                    break;
+                }
+                n += 1;
+            }
+        })
+        .detach();
+    }
+
+    fn agent_bench_tick(&mut self, sc: branchpad_agent::bench::Scenario, n: u64, window: &mut Window, cx: &mut Context<Self>) {
+        use branchpad_agent::bench::{self, Scenario};
+        match sc {
+            Scenario::Idle => {}
+            Scenario::Typing => self.agent.input.update(cx, |s, cx| match bench::typing_char(n) {
+                // Đường chèn chữ của bộ gõ (IME) / phím thật.
+                Some(c) => s.replace_text_in_range(None, &c.to_string(), window, cx),
+                None => s.set_value("", window, cx),
+            }),
+            Scenario::Stream => {
+                let (sid, gen) = { let s = self.agent.current(); (s.id, s.run_gen) };
+                for ev in bench::stream_event(n) {
+                    self.on_agent_event(sid, gen, ev, cx);
+                }
+            }
+            Scenario::Scroll => {
+                self.agent.current().list.scroll_by(px(bench::SCROLL_STEP));
+                if let Some(body) = &self.agent.body {
+                    body.update(cx, |_, cx| cx.notify());
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

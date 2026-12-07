@@ -43,6 +43,10 @@ struct ChatApp {
     detect_started: bool,
     /// `--send`: gửi chữ trong ô nhập ngay khi dò xong CLI (chạy thử từ dòng lệnh).
     autosend: bool,
+    /// `BRANCHPAD_BENCH`: kịch bản đo, nhịp từ thread nền, số nhịp đã chạy.
+    bench: Option<(branchpad_agent::bench::Scenario, Receiver<()>, u64)>,
+    /// Cuộn chờ áp ở khung hình tới (kịch bản cuộn).
+    bench_scroll: f32,
 }
 
 impl ChatApp {
@@ -83,6 +87,8 @@ impl ChatApp {
             waker: None,
             detect_started: false,
             autosend: false,
+            bench: None,
+            bench_scroll: 0.0,
         }
     }
 
@@ -222,6 +228,49 @@ impl ChatApp {
     }
 }
 
+impl ChatApp {
+    /// Kịch bản đo (giống hệt bản GPUI, xem `branchpad_agent::bench`).
+    fn bench_tick(&mut self, ui: &mut Ui<'_>) {
+        use branchpad_agent::bench::{self, Scenario};
+        if self.bench.is_none() {
+            let Some(sc) = Scenario::from_env() else { return };
+            let (tx, rx) = mpsc::channel();
+            let waker = ui.waker();
+            std::thread::spawn(move || {
+                std::thread::sleep(Scenario::WARMUP);
+                loop {
+                    std::thread::sleep(sc.tick());
+                    if tx.send(()).is_err() {
+                        break;
+                    }
+                    waker.wake();
+                }
+            });
+            self.bench = Some((sc, rx, 0));
+        }
+        let Some((sc, rx, n)) = self.bench.as_mut() else { return };
+        let ticks = rx.try_iter().count();
+        for _ in 0..ticks {
+            match sc {
+                Scenario::Idle => {}
+                Scenario::Typing => match bench::typing_char(*n) {
+                    Some(c) => self.input.push(c),
+                    None => self.input.clear(),
+                },
+                Scenario::Stream => {
+                    let allow = self.settings.agent_allow_shell;
+                    let s = &mut self.sessions[self.active];
+                    for ev in bench::stream_event(*n) {
+                        s.apply(ev, &self.repo, allow);
+                    }
+                }
+                Scenario::Scroll => self.bench_scroll += bench::SCROLL_STEP,
+            }
+            *n += 1;
+        }
+    }
+}
+
 impl App for ChatApp {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         self.remember_waker(ui);
@@ -230,6 +279,7 @@ impl App for ChatApp {
             self.start_detect(ui);
         }
         self.drain_events();
+        self.bench_tick(ui);
         if self.autosend && self.detect_started && self.detect.is_none() {
             self.autosend = false;
             let prompt = std::mem::take(&mut self.input);
@@ -467,6 +517,10 @@ impl ChatApp {
         area
         });
         s.view.area = Some(area);
+        if self.bench_scroll != 0.0 {
+            ui.set_scroll_offset(&area, (ui.scroll_offset(&area) + self.bench_scroll).max(0.0));
+            self.bench_scroll = 0.0;
+        }
         s.view.frame = Some(frame);
         // Đo hiệu năng: `BRANCHPAD_CHAT_SCROLL=0.5` giữ vùng cuộn ở giữa cuộc chat (chỉ dùng khi chụp thử).
         if let Some(frac) = std::env::var("BRANCHPAD_CHAT_SCROLL").ok().and_then(|v| v.parse::<f32>().ok()) {
@@ -715,11 +769,17 @@ fn repo_root(path: &Path) -> PathBuf {
 fn main() -> Result<(), cpui::Error> {
     // branchpad-chat [repo] [--snapshot out.png] [--dark] [--prompt "chữ trong ô nhập"] [--send] [--model haiku]
     let mut args = std::env::args_os().skip(1);
+    let mut size = (440.0f32, 760.0f32);
     let (mut path, mut snap, mut dark, mut prompt, mut send, mut model, mut open) = (None, None, false, None, false, None, None::<String>);
     while let Some(a) = args.next() {
         match a.to_str() {
             Some("--snapshot") => snap = args.next().map(PathBuf::from),
             Some("--dark") => dark = true,
+            Some("--size") => {
+                if let Some((w, h)) = args.next().and_then(|v| v.to_str().and_then(|v| v.split_once('x')).and_then(|(w, h)| Some((w.parse::<f32>().ok()?, h.parse::<f32>().ok()?)))) {
+                    size = (w, h);
+                }
+            }
             Some("--send") => send = true,
             Some("--open") => open = args.next().map(|m| m.to_string_lossy().into_owned()),
             Some("--model") => model = args.next().map(|m| m.to_string_lossy().into_owned()),
@@ -748,11 +808,14 @@ fn main() -> Result<(), cpui::Error> {
         app.autosend = !app.input.trim().is_empty();
     }
     if let Some(out) = snap {
-        return snapshot::render(&mut app, 440.0, 760.0, dark, &out, |a| a.autosend || a.detect.is_some() || a.sessions.iter().any(Session::is_running)).map_err(|e| {
+        return snapshot::render(&mut app, size.0, size.1, dark, &out, |a| a.autosend || a.detect.is_some() || a.sessions.iter().any(Session::is_running) || a.bench.as_ref().is_some_and(|b| b.2 < 30)).map_err(|e| {
             eprintln!("branchpad-chat: {e}");
             std::process::exit(1)
         });
     }
-    let options = Options::new(format!("Chat AI — {name}")).size(440, 760).min_size(340, 420);
+    let mut options = Options::new(format!("Chat AI — {name}")).size(size.0, size.1).min_size(340, 420);
+    if dark || std::env::var_os("BRANCHPAD_BENCH").is_some() {
+        options = options.appearance(cpui::Appearance::Dark);
+    }
     cpui::run(options, app)
 }

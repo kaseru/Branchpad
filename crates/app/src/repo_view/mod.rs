@@ -1114,6 +1114,7 @@ impl RepoView {
         }
         self.show_agent = state.show_agent;
         self.restore_agent_sessions(state.agent_sessions, state.agent_active);
+        self.start_agent_bench(window, cx);
         cx.notify();
     }
 

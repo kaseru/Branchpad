@@ -5,6 +5,7 @@
 //! CLI dùng tài khoản người dùng đã đăng nhập sẵn (`claude login`, `codex login`).
 
 mod agy;
+pub mod bench;
 mod binary;
 mod claude;
 mod codex;

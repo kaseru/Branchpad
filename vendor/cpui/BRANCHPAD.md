@@ -43,4 +43,11 @@ Bản gốc: crate `cpui` 0.1.4 trên crates.io, dùng qua `[patch.crates-io]` t
   lý phím; các menu sau có delegate trả NO cho `menuHasKeyEquivalent:` nên chỉ hiện phím tắt, phím vẫn vào cửa sổ
   như cũ (ô nhập chữ giữ ⌘C / ⌘V / ⌘A); chọn mục bằng chuột = bấm phím tắt của mục trong cửa sổ đang dùng.
 
+- `src/context/damage.rs` (`moved_area`, `LARGE_SCROLL`): vùng cuộn chiếm từ 15% cửa sổ trở lên (trình soạn,
+  diff, lịch sử, panel AI) luôn dời điểm ảnh cũ khi cuộn rồi chỉ vẽ dải mới lộ ra. Bản gốc chỉ dời khi vùng có
+  nhiều đổ bóng; với chữ thường nó vẽ lại cả vùng, damage (chỗ cũ + chỗ mới) vượt ngưỡng 60% của renderer nên
+  cả cửa sổ vẽ lại mỗi khung cuộn. Đo (cuộn trình soạn liên tục 60 khung/giây, cửa sổ 2560×1380): damage mỗi khung
+  từ 124–166% xuống 1–4% cửa sổ, CPU từ 30–36% xuống 18–21% một nhân; ảnh sau khi cuộn trùng từng điểm ảnh với
+  ảnh vẽ lại cả khung (màn 1× và 2×).
+
 Lên phiên bản cpui mới: bỏ patch nếu bản mới đã có giới hạn frame, không thì chép lại các chỗ `[Branchpad]`.

@@ -22,6 +22,9 @@ pub(super) const NON_BASE_LIMIT: usize = 512;
 /// machine, the shadows of a 6K feed of cards draw in 6.8 ms, and its pixels copy in 0.76 ms.
 const SHADOW_COST: f32 = 8.0;
 
+/// [Branchpad] Vùng cuộn chiếm từ chừng này phần cửa sổ trở lên thì luôn dời điểm ảnh khi cuộn.
+const LARGE_SCROLL: f32 = 0.15;
+
 /// What a node paints in a frame, compared with the next frame to find what changed.
 #[derive(Clone, Copy)]
 pub(super) struct Paint {
@@ -289,7 +292,9 @@ impl Context {
             .filter(|&i| self.tree.nodes[i].style.shadow.is_some())
             .map(|i| area(self.reach(i, 0.0).intersect(clip)))
             .sum();
-        if shadowed * SHADOW_COST < area(clip) {
+        // [Branchpad] Vùng cuộn lớn (trình soạn, diff…): vẽ lại cả vùng làm damage vượt ngưỡng vẽ từng
+        // phần của renderer nên cả cửa sổ vẽ lại mỗi khung; dời điểm ảnh rồi chỉ vẽ dải mới lộ ra rẻ hơn nhiều.
+        if shadowed * SHADOW_COST < area(clip) && area(clip) < w * h * LARGE_SCROLL {
             return None;
         }
         let by = (by_px.0 as f32 / self.scale, by_px.1 as f32 / self.scale);

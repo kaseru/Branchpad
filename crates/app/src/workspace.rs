@@ -284,58 +284,60 @@ impl Workspace {
             ui.request_repaint_after(std::time::Duration::from_millis(33));
         }
         // Nhiều tab hơn bề ngang cửa sổ: thu các tab dài nhất lại (tên cắt "…") thay vì tràn ra ngoài mép phải.
-        // Chừa chỗ cho nút + (32) và một khoảng kéo cửa sổ.
+        // Chừa chỗ cho nút + (32), một khoảng kéo cửa sổ (24), nút Cài đặt (32) và lề phải (12).
         let natural: Vec<f32> = self.tabs.iter().map(|t| (24.0 + 12.0 + 8.0 + t.name().chars().count() as f32 * 7.2 + 30.0).min(240.0)).collect();
-        let widths = shrink_to_fit(&natural, ui.window_size().0 - inset - 32.0 - 24.0, 72.0);
-        ui.row().w_fill().h(BAR_H).pl(inset).items_center().bg(p.tab_bar).overflow_hidden().drag_window().children(|ui| {
-            for (i, tab) in self.tabs.iter().enumerate() {
-                let active = i == self.active;
-                let name = tab.name().to_string();
-                let unread = tab.unread;
-                let icon = if tab.repo.is_git() { IconName::GitBranch } else { IconName::Folder };
-                let running = tab.ai_running().then(|| if tab.ai_waiting() { p.warning } else { p.primary });
-                let w = widths[i];
-                let r = ui.key(tab.workdir(), |ui| {
-                    ui.canvas(w, BAR_H).paint(|pt| {
-                        let (w, h) = pt.size();
-                        if active {
-                            pt.rect(Rect::new(0.0, 0.0, w, h), p.tab_active);
+        let widths = shrink_to_fit(&natural, ui.window_size().0 - inset - 32.0 - 24.0 - 32.0 - 12.0, 72.0);
+        ui.row().w_fill().h(BAR_H).pl(inset).pr(12).items_center().bg(p.tab_bar).drag_window().children(|ui| {
+            // Vùng tab cắt phần tràn; nút Cài đặt nằm ngoài nên luôn hiện đủ ở mép phải (không bị góc bo cửa sổ cắt).
+            ui.row().w_fill().h(BAR_H).items_center().overflow_hidden().drag_window().children(|ui| {
+                for (i, tab) in self.tabs.iter().enumerate() {
+                    let active = i == self.active;
+                    let name = tab.name().to_string();
+                    let unread = tab.unread;
+                    let icon = if tab.repo.is_git() { IconName::GitBranch } else { IconName::Folder };
+                    let running = tab.ai_running().then(|| if tab.ai_waiting() { p.warning } else { p.primary });
+                    let w = widths[i];
+                    let r = ui.key(tab.workdir(), |ui| {
+                        ui.canvas(w, BAR_H).paint(|pt| {
+                            let (w, h) = pt.size();
+                            if active {
+                                pt.rect(Rect::new(0.0, 0.0, w, h), p.tab_active);
+                            }
+                            pt.rect(Rect::new(w - 1.0, 0.0, 1.0, h), p.border);
+                            let fg = if active { p.fg } else { p.muted };
+                            icon_v(pt, icon, 12.0, h, 12.0, if active { p.primary } else { p.muted });
+                            let f = if active { font_xs().bold() } else { font_xs() };
+                            let label = fit(pt, f, &name, w - 62.0);
+                            text_v(pt, f, 32.0, h, &label, fg);
+                            text_v(pt, font_xs(), w - 22.0, h, "×", p.muted);
+                            // Chấm báo AI xong (bản GPUI: 9 px, xanh #2BFF6E / đỏ #FF3B47, viền trắng).
+                            // AI chưa xong: vòng xoay cùng chỗ chấm (cam khi đang chờ cấp quyền), dễ tìm repo đang chạy.
+                            if let Some(c) = running {
+                                pt.rounded(Rect::new(16.0, 2.0, 14.0, 14.0), 7.0, if active { p.tab_active } else { p.tab_bar });
+                                branchpad_chat::icons::spinner(pt, Rect::new(17.0, 3.0, 12.0, 12.0), spin, c);
+                            } else if let Some(ok) = unread {
+                                let c = cpui::Color::hex(if ok { 0x2bff6e } else { 0xff3b47 });
+                                pt.rounded(Rect::new(18.0, 4.0, 10.0, 10.0), 5.0, cpui::Color::hex(0xffffff).alpha(0.85));
+                                pt.rounded(Rect::new(19.0, 5.0, 8.0, 8.0), 4.0, c);
+                            }
+                        })
+                    });
+                    let x = ui.input().pointer.map_or(-1.0, |(px, _)| px - r.rect().x);
+                    if r.clicked() {
+                        if x > r.rect().w - 28.0 {
+                            close = Some(i);
+                        } else {
+                            select = Some(i);
                         }
-                        pt.rect(Rect::new(w - 1.0, 0.0, 1.0, h), p.border);
-                        let fg = if active { p.fg } else { p.muted };
-                        icon_v(pt, icon, 12.0, h, 12.0, if active { p.primary } else { p.muted });
-                        let f = if active { font_xs().bold() } else { font_xs() };
-                        let label = fit(pt, f, &name, w - 62.0);
-                        text_v(pt, f, 32.0, h, &label, fg);
-                        text_v(pt, font_xs(), w - 22.0, h, "×", p.muted);
-                        // Chấm báo AI xong (bản GPUI: 9 px, xanh #2BFF6E / đỏ #FF3B47, viền trắng).
-                        // AI chưa xong: vòng xoay cùng chỗ chấm (cam khi đang chờ cấp quyền), dễ tìm repo đang chạy.
-                        if let Some(c) = running {
-                            pt.rounded(Rect::new(16.0, 2.0, 14.0, 14.0), 7.0, if active { p.tab_active } else { p.tab_bar });
-                            branchpad_chat::icons::spinner(pt, Rect::new(17.0, 3.0, 12.0, 12.0), spin, c);
-                        } else if let Some(ok) = unread {
-                            let c = cpui::Color::hex(if ok { 0x2bff6e } else { 0xff3b47 });
-                            pt.rounded(Rect::new(18.0, 4.0, 10.0, 10.0), 5.0, cpui::Color::hex(0xffffff).alpha(0.85));
-                            pt.rounded(Rect::new(19.0, 5.0, 8.0, 8.0), 4.0, c);
-                        }
-                    })
-                });
-                let x = ui.input().pointer.map_or(-1.0, |(px, _)| px - r.rect().x);
-                if r.clicked() {
-                    if x > r.rect().w - 28.0 {
+                    }
+                    if r.middle_clicked() {
                         close = Some(i);
-                    } else {
-                        select = Some(i);
                     }
                 }
-                if r.middle_clicked() {
-                    close = Some(i);
-                }
-            }
-            ui.button("").icon(IconName::Plus).small().ghost().tooltip(t!("workspace.open_folder.tooltip")).action(Command::OpenFolder);
-            ui.spacer();
+                ui.button("").icon(IconName::Plus).small().ghost().tooltip(t!("workspace.open_folder.tooltip")).action(Command::OpenFolder);
+                ui.spacer();
+            });
             ui.button("").icon(IconName::Settings).small().ghost().tooltip(t!("settings.open_tooltip")).action(Command::OpenSettings);
-            ui.row().w(8).children(|_| {});
         });
         ui.separator();
         if let Some(i) = select {
@@ -694,6 +696,23 @@ mod tests {
         assert!(app.errors.is_empty(), "no error: {:?}", app.errors);
         assert_eq!(std::fs::read(dir.join("icon.png")).unwrap(), png, "save does not overwrite the image");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Nhiều tab repo trên cửa sổ hẹp: tab thu lại, nút Cài đặt vẫn nằm trọn trong cửa sổ.
+    /// Ảnh để soát: `BP_TABS_SNAP=/tmp/tabs.png cargo test -p branchpad many_tabs_keep_settings_button`.
+    #[test]
+    fn many_tabs_keep_settings_button() {
+        let base = std::env::temp_dir().join(format!("bp-tabs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dirs: Vec<PathBuf> = (0..8).map(|i| base.join(format!("a-rather-long-repository-name-{i}"))).collect();
+        for d in &dirs {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let mut app = Workspace::new(Settings::default(), dirs);
+        if let Ok(out) = std::env::var("BP_TABS_SNAP") {
+            branchpad_chat::snapshot::render_with(&mut app, 1000.0, 400.0, Theme::dark(), std::path::Path::new(&out), |_| false).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// Màn Cài đặt mở được, đổi theme / cỡ chữ áp ngay.

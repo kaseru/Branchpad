@@ -60,7 +60,7 @@ impl Search {
 
     /// Tìm ngay ở khung hình tới (dùng khi chưa có `Ui`, ví dụ `BRANCHPAD_DEMO`).
     pub fn request(&mut self) {
-        self.typed_at = Some(Instant::now() - DEBOUNCE);
+        self.typed_at = Some(Instant::now().checked_sub(DEBOUNCE).unwrap_or_else(Instant::now));
     }
 
     /// Gõ chữ: chờ một nhịp rồi tự tìm; xoá hết thì xoá luôn kết quả.

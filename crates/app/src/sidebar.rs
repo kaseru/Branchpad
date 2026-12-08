@@ -9,7 +9,7 @@ use cpui::{IconName, Key, Rect, Shortcut, Ui};
 
 use crate::detail::Detail;
 use crate::repo::{Confirm, Prompt, RepoTab, SideTab};
-use crate::style::{self, file_icon, folder_color, status_color, Pal, BAR_H, ROW_H, SM, XS};
+use crate::style::{self, file_icon, folder_color, status_color, Pal, BAR_H, SM, XS};
 use crate::widgets::{self, fit, font, font_xs, icon_v, row, row_button, row_colors, text_v};
 use crate::t;
 
@@ -443,12 +443,12 @@ impl RepoTab {
         let mut toggle = None;
         let mut click: Option<(PathBuf, String, u8)> = None;
         let mut menu: Option<(PathBuf, bool, &'static str)> = None;
-        ui.list(rows.len()).row_height(ROW_H).fill().show(|ui, i| {
+        ui.list(rows.len()).row_height(style::row_h()).fill().show(|ui, i| {
             let row_d = &rows[i];
             let e = &row_d.entry;
             let mark = if e.is_dir { self.index.dir_has_changes(&e.rel).then_some('M') } else { self.index.mark_of(&e.rel) };
             let sel = if picked.is_empty() { active.as_deref() == Some(e.path.as_path()) } else { picked.contains(&e.path) };
-            let r = row(ui, ("tree", &e.path), ROW_H, sel, p, |pt, _| {
+            let r = row(ui, ("tree", &e.path), style::row_h(), sel, p, |pt, _| {
                 let (w, h) = pt.size();
                 let (fg, muted) = row_colors(p, sel);
                 let x = 10.0 + row_d.depth as f32 * 16.0;
@@ -604,7 +604,7 @@ impl RepoTab {
         let open = !self.collapsed.contains("open_editors");
         let mut toggle = false;
         ui.column().w_fill().px(4).children(|ui| {
-            let r = row(ui, "open-editors", ROW_H, false, p, |pt, _| {
+            let r = row(ui, "open-editors", style::row_h(), false, p, |pt, _| {
                 let h = pt.size().1;
                 let arrow = if open { "▾" } else { "▸" };
                 text_v(pt, font_xs().bold(), 8.0, h, &format!("{arrow} {} ({})", t!("sidebar.files.open_editors"), self.editor.tabs.len()), p.muted);
@@ -617,7 +617,7 @@ impl RepoTab {
                         let name = tab.title();
                         let rel = if tab.is_file() { tab.path.strip_prefix(&root).ok().and_then(|r| r.parent()).map(|d| d.display().to_string()).unwrap_or_default() } else { String::new() };
                         let dirty = tab.dirty();
-                        let r = row(ui, ("oe", i, &tab.path), ROW_H, sel, p, |pt, hov| {
+                        let r = row(ui, ("oe", i, &tab.path), style::row_h(), sel, p, |pt, hov| {
                             let (w, h) = pt.size();
                             let (fg, muted) = row_colors(p, sel);
                             let (ic, c) = file_icon(&tab.name());

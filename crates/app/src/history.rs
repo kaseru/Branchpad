@@ -6,7 +6,7 @@ use cpui::{Color, FileDialog, FileDialogOutcome, Font, IconName, Rect, Ui};
 
 use crate::jobs::Loader;
 use crate::repo::{Confirm, Prompt, RepoTab};
-use crate::style::{self, lane_color, Pal, ROW_H, XS};
+use crate::style::{self, lane_color, Pal, XS};
 use crate::widgets::{fit, font, font_xs, mono_xs, row, row_colors, text_v};
 use crate::t;
 
@@ -141,8 +141,8 @@ impl History {
 fn anchor_y(a: Anchor) -> f32 {
     match a {
         Anchor::Top => 0.0,
-        Anchor::Center => ROW_H / 2.0,
-        Anchor::Bottom => ROW_H,
+        Anchor::Center => style::row_h() / 2.0,
+        Anchor::Bottom => style::row_h(),
     }
 }
 
@@ -325,7 +325,7 @@ impl RepoTab {
         let mut ref_menu: Option<(&'static str, String)> = None;
         let mut near_end = false;
         let (commits, graph, selected) = (&h.commits, &h.graph, &h.selected);
-        let list = ui.list(commits.len()).row_height(ROW_H).fill().show(|ui, i| {
+        let list = ui.list(commits.len()).row_height(style::row_h()).fill().show(|ui, i| {
             if i + 50 >= commits.len() {
                 near_end = true;
             }
@@ -333,7 +333,7 @@ impl RepoTab {
             let g = &graph[i];
             let sel = selected.as_deref() == Some(c.id.as_str());
             let when = crate::i18n::relative_time(c.time, now);
-            let r = row(ui, ("c", &c.id), ROW_H, sel, &p, |pt, _| commit_row(pt, &p, c, g, sel, show_graph, graph_w, &when, &remotes));
+            let r = row(ui, ("c", &c.id), style::row_h(), sel, &p, |pt, _| commit_row(pt, &p, c, g, sel, show_graph, graph_w, &when, &remotes));
             if r.clicked() {
                 clicked = Some(c.id.clone());
             }

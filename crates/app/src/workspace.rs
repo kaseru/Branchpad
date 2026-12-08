@@ -10,7 +10,7 @@ use cpui::{App, FileDialog, IconName, Rect, Ui};
 
 use crate::repo::{Preload, RepoTab};
 use crate::style::{self, BAR_H, XS};
-use crate::widgets::{self, fit, font, font_xs, icon_v, text_v};
+use crate::widgets::{fit, font, font_xs, icon_v, text_v};
 use crate::{t, Command};
 
 /// File cài đặt riêng của bản CPUI (xem `save_state`).
@@ -708,7 +708,6 @@ impl App for Workspace {
         } else {
             ui.clear_badge();
         }
-        let _ = widgets::DEFAULT_ROW_H;
     }
 
     /// Đóng cửa sổ / Cmd+Q / Dock khi AI còn chạy: chặn lại và hỏi (`quit_dialog`).

@@ -7,7 +7,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use branchpad_core::git::{GrepMatch, GrepOpts, Repo};
-use cpui::{Align, Font, IconName, Rect, Ui};
+use cpui::{Align, IconName, Rect, Ui};
 use regex::Regex;
 
 use crate::repo::RepoTab;
@@ -326,7 +326,7 @@ impl RepoTab {
         let s = &self.search;
         let rows = s.rows();
         let rh = style::row_h() + 2.0;
-        let mono = Font::mono(XS);
+        let mono = style::mono(XS);
         let mut open: Option<usize> = None;
         let mut toggle: Option<String> = None;
         ui.column().w_fill().h_fill().px(4).py(4).children(|ui| {

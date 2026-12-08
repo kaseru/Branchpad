@@ -7,11 +7,11 @@ use branchpad_core::git::{
     conflict_count, parse_conflicts, resolve, BlameLine, ChangedFile, Commit, CommitDetail, ConflictPart, FileDiff,
     LineKind, LogQuery, Repo, Resolution, TodoAction, TodoItem, WorkingSide,
 };
-use cpui::{Font, IconName, Rect, Sizing, Ui};
+use cpui::{IconName, Rect, Sizing, Ui};
 
 use crate::repo::{Confirm, Prompt, RepoTab};
 use crate::sidebar::split_path;
-use crate::style::{self, file_icon, status_color, Pal, ROW_H, SM, XS};
+use crate::style::{self, file_icon, status_color, Pal, SM, XS};
 use crate::widgets::{fit, font, font_xs, icon_v, mono_xs, row, row_colors, text_v};
 use crate::t;
 
@@ -404,10 +404,10 @@ impl RepoTab {
                     ui.text(t!("detail.history.title", path = path, n = commits.len())).text_size(SM).font_bold().truncate();
                 });
                 ui.separator();
-                ui.list(commits.len()).row_height(ROW_H).fill().show(|ui, i| {
+                ui.list(commits.len()).row_height(style::row_h()).fill().show(|ui, i| {
                     let c = &commits[i];
                     let when = crate::i18n::relative_time(c.time, now);
-                    let r = row(ui, ("fh", &c.id), ROW_H, false, &p, |pt, _| {
+                    let r = row(ui, ("fh", &c.id), style::row_h(), false, &p, |pt, _| {
                         let (w, h) = pt.size();
                         text_v(pt, mono_xs(), 8.0, h, c.short_id(), p.muted);
                         let s = fit(pt, font(), &c.summary, w - 72.0 - 250.0);
@@ -558,7 +558,7 @@ fn header(ui: &mut Ui<'_>, text: &str, buttons: impl FnOnce(&mut Ui<'_>)) {
 /// commit trong lịch sử (dòng chưa commit `0000000` thì không).
 fn blame_view(ui: &mut Ui<'_>, p: &Pal, path: &str, lines: &[BlameLine], now: i64, acts: &mut Vec<Act>) {
     header(ui, &format!("Blame: {path}"), |_| {});
-    let mono = Font::mono(XS);
+    let mono = style::mono(XS);
     ui.list(lines.len()).row_height(20).fill().show(|ui, i| {
         let l = &lines[i];
         let first = i == 0 || lines[i - 1].commit != l.commit;
@@ -674,10 +674,10 @@ fn rebase_view(ui: &mut Ui<'_>, p: &Pal, base: &str, items: &[TodoItem], busy: b
             acts.push(Act::RebaseStart);
         }
     });
-    ui.list(n).row_height(ROW_H + 4.0).fill().show(|ui, i| {
+    ui.list(n).row_height(style::row_h() + 4.0).fill().show(|ui, i| {
         let item = &items[i];
         let dropped = item.action == TodoAction::Drop;
-        ui.row().w_fill().h(ROW_H + 4.0).px(8).gap(6).items_center().children(|ui| {
+        ui.row().w_fill().h(style::row_h() + 4.0).px(8).gap(6).items_center().children(|ui| {
             let b = ui.button(crate::i18n::todo_action_label(item.action)).small().outline().w(72).tooltip(t!("detail.rebase.action_tooltip"));
             if b.clicked() {
                 acts.push(Act::RebaseCycle(i));
@@ -699,11 +699,11 @@ fn rebase_view(ui: &mut Ui<'_>, p: &Pal, base: &str, items: &[TodoItem], busy: b
 fn files_and_diff(ui: &mut Ui<'_>, p: &Pal, files: &[ChangedFile], selected: &Option<String>, diff: Option<&DiffView>, acts: &mut Vec<Act>) {
     ui.row().w_fill().h_fill().children(|ui| {
         ui.column().w(280).h_fill().children(|ui| {
-            ui.list(files.len()).row_height(ROW_H).fill().show(|ui, i| {
+            ui.list(files.len()).row_height(style::row_h()).fill().show(|ui, i| {
                 let f = &files[i];
                 let sel = selected.as_deref() == Some(f.path.as_str());
                 let (name, dir) = split_path(&f.path);
-                let r = row(ui, ("df", &f.path), ROW_H, sel, p, |pt, _| {
+                let r = row(ui, ("df", &f.path), style::row_h(), sel, p, |pt, _| {
                     let (w, h) = pt.size();
                     let (fg, muted) = row_colors(p, sel);
                     text_v(pt, font_xs().bold(), 8.0, h, &f.status.to_string(), status_color(f.status, p));
@@ -736,8 +736,8 @@ fn files_and_diff(ui: &mut Ui<'_>, p: &Pal, files: &[ChangedFile], selected: &Op
 /// đoạn nền info 0.08 có nút Stage / Discard / Unstage hunk (chỉ diff file đang làm, `side`). Dòng dài xuống
 /// dòng; chuột phải một dòng để chép.
 fn diff_list(ui: &mut Ui<'_>, p: &Pal, diff: &DiffView, side: Option<WorkingSide>, acts: &mut Vec<Act>) {
-    let mono = Font::mono(DIFF_FONT);
-    let sign_f = Font::mono(DIFF_FONT).bold();
+    let mono = style::mono(DIFF_FONT);
+    let sign_f = style::mono(DIFF_FONT).bold();
     let char_w = CHAR_W.with(Cell::get);
     // Chưa biết bề rộng (khung đầu): chưa xuống dòng.
     let width = diff.width.get();
@@ -745,21 +745,21 @@ fn diff_list(ui: &mut Ui<'_>, p: &Pal, diff: &DiffView, side: Option<WorkingSide
     let wrap = diff.wrapped(cols);
     let rows = &diff.rows;
     let mut copy = None;
-    let list = ui.list(wrap.1.len()).row_height(ROW_H).fill().show(|ui, i| {
+    let list = ui.list(wrap.1.len()).row_height(style::row_h()).fill().show(|ui, i| {
         let (ri, start, end) = wrap.1[i];
         match &rows[ri as usize] {
             Row::File(path) => {
-                ui.row().w_fill().h(ROW_H).px(12).items_center().bg(p.card.alpha(0.6)).children(|ui| {
+                ui.row().w_fill().h(style::row_h()).px(12).items_center().bg(p.card.alpha(0.6)).children(|ui| {
                     ui.text(path).text_size(SM).font_bold().truncate();
                 });
             }
             Row::Note(n) => {
-                ui.row().w_fill().h(ROW_H).px(12).items_center().children(|ui| {
+                ui.row().w_fill().h(style::row_h()).px(12).items_center().children(|ui| {
                     ui.text(n).muted().text_size(SM);
                 });
             }
             Row::Hunk { file, hunk, header } => {
-                ui.row().w_fill().h(ROW_H).px(12).gap(4).items_center().bg(p.info.alpha(0.08)).children(|ui| {
+                ui.row().w_fill().h(style::row_h()).px(12).gap(4).items_center().bg(p.info.alpha(0.08)).children(|ui| {
                     ui.text(header).text_size(XS).muted().truncate().w_fill();
                     // File mới chưa theo dõi cũng stage được từng đoạn (bản GPUI `detail.rs:188`).
                     if let Some(side) = side {
@@ -775,7 +775,7 @@ fn diff_list(ui: &mut Ui<'_>, p: &Pal, diff: &DiffView, side: Option<WorkingSide
             }
             Row::Line { kind, old, new, text } => {
                 let first = start == 0;
-                let r = ui.canvas(Sizing::FILL, ROW_H).paint(|pt| {
+                let r = ui.canvas(Sizing::FILL, style::row_h()).paint(|pt| {
                     let (w, h) = pt.size();
                     CHAR_W.with(|c| c.set(pt.measure(mono, "0")));
                     let (bg, gut, sign, sc) = match kind {

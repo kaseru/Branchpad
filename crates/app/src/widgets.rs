@@ -6,7 +6,7 @@ use std::hash::{Hash, Hasher};
 
 use cpui::{Color, Font, IconName, Painter, Rect, Response, Sizing, Ui};
 
-use crate::style::{Pal, ROW_H, SM, XS};
+use crate::style::{Pal, SM, XS};
 
 thread_local! {
     /// Dòng đang có chuột (chỉ một dòng trong cả cửa sổ).
@@ -122,4 +122,3 @@ pub fn row_button(p: &mut Painter<'_>, name: IconName, right: f32, h: f32, color
     p.icon(name, Rect::new(x + 3.0, (h - 14.0) / 2.0, 14.0, 14.0), color);
 }
 
-pub const DEFAULT_ROW_H: f32 = ROW_H;

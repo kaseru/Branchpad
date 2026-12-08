@@ -212,4 +212,14 @@ crate app GPUI, `vendor/gpui`, `vendor/gpui-component`, bản thử `crates/chat
     màn thiếu CLI, CLI "Auto" luôn ra Claude, hạn mức gói, nút đính kèm ảnh, model agy, lịch sử phiên có giờ / xoá;
     `branchpad .` không tách khỏi terminal; "Open With" / thả file lên icon Dock.
   - Thấp: blame bấm dòng chưa commit ra lỗi; đuôi bmp / ico; tải lại từ đĩa mất hoàn tác; tooltip / nhãn còn lại.
+- Làm bù toàn bộ danh sách trên (08/12/2026, 4 nhánh song song rồi gộp): xung đột theo khối, rebase tương tác,
+  tạo / áp patch, git / đọc file / tìm chạy nền, menu ref đầy đủ trên commit, bấm nhánh / tag nhảy tới commit,
+  diff tự xuống dòng + Copy, tab chỉ đọc ở commit, xem trước markdown, so sánh hai file, tab xem nhanh, kéo đổi thứ
+  tự tab file / tab repo, menu chuột phải trình soạn, zoom toàn app, font chữ đều, mật độ dòng, thanh tổng quan,
+  ngưỡng file lớn, thanh menu macOS, Open With / Dock, kéo thả từ Finder, thư mục nhiều repo, nhánh gom thư mục,
+  Cmd+P nhận đường dẫn `:dòng`, Search chạy nền có thu gọn, panel AI (View diff, markdown bảng / link / tô màu,
+  màn thiếu CLI, hạn mức gói, nút đính kèm ảnh, model agy, lịch sử phiên). Vá `vendor/cpui` cho thanh menu và mở
+  file từ hệ thống (`vendor/cpui/BRANCHPAD.md`).
+  Còn lại: dán nhiều ảnh một lần giữ định dạng gốc (CPUI 0.1.4 chỉ trả một ảnh PNG); blame / lịch sử file / danh
+  sách file của stash vẫn đọc trên luồng giao diện; Cmd+P mở file chưa cuộn cây Files tới dòng đó.
 - Chưa làm: GĐ7.

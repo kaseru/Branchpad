@@ -547,7 +547,7 @@ impl RepoTab {
                             Some(l) => format!("{}:{l}", path.display()),
                             None => path.display().to_string(),
                         };
-                        let r = crate::widgets::row(ui, "quick-direct", style::ROW_H + 3.0, n == 0, &p, |pt, _| {
+                        let r = crate::widgets::row(ui, "quick-direct", style::row_h() + 3.0, n == 0, &p, |pt, _| {
                             let (w, h) = pt.size();
                             let (fg, muted) = crate::widgets::row_colors(&p, n == 0);
                             crate::widgets::icon_v(pt, IconName::File, 8.0, h, 16.0, p.primary);
@@ -573,7 +573,7 @@ impl RepoTab {
                         let (name, dir) = crate::sidebar::split_path(path);
                         let (icon, color) = style::file_icon(name);
                         let picked = k == sel;
-                        let r = crate::widgets::row(ui, ("quick", path), style::ROW_H + 3.0, picked, &p, |pt, _| {
+                        let r = crate::widgets::row(ui, ("quick", path), style::row_h() + 3.0, picked, &p, |pt, _| {
                             let h = pt.size().1;
                             let (fg, muted) = crate::widgets::row_colors(&p, picked);
                             crate::widgets::icon_v(pt, icon, 8.0, h, 16.0, color);

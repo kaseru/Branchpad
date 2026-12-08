@@ -773,11 +773,15 @@ impl RepoTab {
             });
             return;
         }
-        let save = ed.tabs.get_mut(ed.active).is_some_and(|tab| tab_body(ui, &p, tab));
+        let mut link = None;
+        let save = ed.tabs.get_mut(ed.active).is_some_and(|tab| tab_body(ui, &p, tab, &mut link));
         if save {
             if let Err(e) = ed.save_active() {
                 self.message = Some((e, crate::repo::MsgKind::Error));
             }
+        }
+        if let Some((target, from)) = link {
+            self.open_preview_link(&target, &from);
         }
         self.close_dialog(ui);
         self.save_as_dialog(ui, &root);
@@ -864,8 +868,30 @@ impl RepoTab {
 }
 
 /// Nội dung tab đang chọn: dải "đổi trên đĩa", trình soạn (+ xem trước markdown) / ảnh / so sánh, thanh trạng
-/// thái. Trả về `true` khi cần lưu (Cmd+S trong trình soạn).
-fn tab_body(ui: &mut Ui<'_>, p: &Pal, tab: &mut FileTab) -> bool {
+/// thái. Trả về `true` khi cần lưu (Cmd+S trong trình soạn); bấm link ở khung xem trước thì ghi vào `link`
+/// (đích, file markdown chứa link).
+impl RepoTab {
+    /// Bấm link trong khung xem trước markdown: URL mở bằng trình duyệt, đường dẫn (tính từ thư mục của file
+    /// markdown, bỏ `#đoạn`) mở trong trình soạn.
+    fn open_preview_link(&mut self, target: &str, from: &Path) {
+        if ["http://", "https://", "mailto:"].iter().any(|p| target.starts_with(p)) {
+            if let Err(e) = std::process::Command::new("open").arg(target).spawn() {
+                self.message = Some((e.to_string(), crate::repo::MsgKind::Error));
+            }
+            return;
+        }
+        let rel = target.split('#').next().unwrap_or(target);
+        if rel.is_empty() {
+            return;
+        }
+        let path = from.parent().unwrap_or(from).join(rel);
+        if path.is_file() {
+            self.open_in_editor(&path);
+        }
+    }
+}
+
+fn tab_body(ui: &mut Ui<'_>, p: &Pal, tab: &mut FileTab, link: &mut Option<(String, PathBuf)>) -> bool {
     // File đổi trên đĩa khi còn sửa chưa lưu (bản GPUI `editor.rs:1559`).
     if tab.conflict {
         let (mut reload, mut keep) = (false, false);
@@ -920,7 +946,9 @@ fn tab_body(ui: &mut Ui<'_>, p: &Pal, tab: &mut FileTab) -> bool {
             });
             ui.column().w(1).h_fill().bg(p.border).children(|_| {});
             ui.scroll().w_fill().h_fill().children(|ui| {
-                ui.column().w_fill().p(16).children(|ui| branchpad_chat::markdown::show(ui, &tab.preview_src.1));
+                if let Some(target) = ui.column().w_fill().p(16).children(|ui| branchpad_chat::markdown::show(ui, &tab.preview_src.1)) {
+                    *link = Some((target, tab.path.clone()));
+                }
             });
         });
     } else {

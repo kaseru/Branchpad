@@ -69,6 +69,10 @@ pub struct ChatApp {
     pub images: Vec<PathBuf>,
     /// Lỗi đính kèm ảnh (file không phải ảnh, không lưu được ảnh dán).
     pub image_error: Option<String>,
+    /// Ảnh thu nhỏ trong các tin đã gửi (110×76, bộ đệm riêng để không bị xoá khi đổi ảnh đính kèm).
+    pub msg_thumbs: thumb::Thumbs,
+    /// File người dùng bấm mở trong khung chat (ảnh đã gửi): app đọc rồi mở trong trình soạn.
+    pub open_requests: Vec<PathBuf>,
     /// Đoạn trích dẫn chờ gửi kèm tin nhắn kế tiếp (chuột phải lên câu trả lời của AI), hiện thành thẻ trên ô soạn.
     pub quotes: Vec<String>,
     /// Vừa trích dẫn: đưa con trỏ vào ô soạn ở khung tới.
@@ -129,6 +133,8 @@ impl ChatApp {
             image_error: None,
             thumbs: thumb::Thumbs::default(),
             quotes: Vec::new(),
+            msg_thumbs: thumb::Thumbs::default(),
+            open_requests: Vec::new(),
             focus_composer: false,
             bench: None,
             bench_scroll: 0.0,
@@ -561,7 +567,7 @@ impl ChatApp {
             for &(start, end) in &rows[visible.clone()] {
                 let (_, r) = ui.key(("row", start), |ui| {
                     ui.column().w_fill().pb(ROW_GAP).children_with_response(|ui| {
-                        view::row(ui, s, start, end, running, width - 40.0, &c, &mut acts);
+                        view::row(ui, s, start, end, running, width - 40.0, &c, &mut acts, &mut self.msg_thumbs);
                     })
                 });
                 // `rect` là bố cục của khung hình trước; 0 = dòng chưa dựng lần nào.
@@ -606,6 +612,7 @@ impl ChatApp {
                 ui.set_scroll_offset(&area, total * frac);
             }
         }
+        self.open_requests.extend(acts.iter().filter_map(|a| if let view::Act::Open(p) = a { Some(p.clone()) } else { None }));
         let quoted: Vec<String> = acts.iter().filter_map(|a| if let view::Act::Quote(q) = a { Some(q.clone()) } else { None }).collect();
         view::apply(s, acts);
         for q in quoted {
@@ -783,6 +790,44 @@ mod tests {
         let msg = session::join_quotes("Quoted from Claude Code's reply", &app.0.quotes, "đổi luôn chỗ gọi");
         let (quotes, rest) = session::split_quotes(&msg);
         assert_eq!((quotes[0].1.as_str(), rest.as_str()), (word.as_str(), "đổi luôn chỗ gọi"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Ảnh đã gửi hiện ô thu nhỏ trong tin; bấm vào thì báo app mở ảnh. Ảnh `BP_SENT_IMG_SNAP` để xem bằng mắt.
+    #[test]
+    fn sent_images_show_and_open() {
+        let dir = std::env::temp_dir().join(format!("bp-sent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let icon = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/icon/icon.png");
+        let mut app = Host(ChatApp::with_settings(dir.clone(), Settings::default()));
+        app.0.sessions[0].items.push(Item::User(session::join_images("xem ảnh này", &[icon.clone()])));
+        let mut target = Offscreen::new(460.0, 600.0, 1.0).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        for _ in 0..4 {
+            ctx.frame(&mut target, &mut app);
+        }
+        assert!(app.0.msg_thumbs.get_sized(&icon, 110.0, 76.0).is_some(), "thumbnail decoded");
+        // Bấm dò từ trên xuống ở cột bên phải (bong bóng tin người dùng nằm sát phải) tới khi trúng ảnh.
+        'scan: for y in (60..400).step_by(8) {
+            for x in [300.0, 360.0, 400.0] {
+                ctx.input.pointer = Some((x, y as f32));
+                ctx.input.pressed = true;
+                ctx.input.down = true;
+                ctx.frame(&mut target, &mut app);
+                ctx.input.pressed = false;
+                ctx.input.down = false;
+                ctx.input.released = true;
+                ctx.frame(&mut target, &mut app);
+                ctx.input.released = false;
+                if !app.0.open_requests.is_empty() {
+                    break 'scan;
+                }
+            }
+        }
+        assert_eq!(app.0.open_requests, vec![icon.clone()]);
+        if let Ok(out) = std::env::var("BP_SENT_IMG_SNAP") {
+            snapshot::render(&mut app.0, 460.0, 400.0, true, std::path::Path::new(&out), |_| false).unwrap();
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

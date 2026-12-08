@@ -711,6 +711,10 @@ impl RepoTab {
                         warning: p.warning,
                     });
                     tab.chat.show(ui);
+                    // Bấm ảnh đã gửi trong khung chat: mở trong trình soạn (trình xem ảnh).
+                    for path in std::mem::take(&mut tab.chat.open_requests) {
+                        tab.open_in_editor(&path);
+                    }
                     if std::mem::take(&mut tab.chat.close_requested) {
                         tab.show_agent = false;
                     }

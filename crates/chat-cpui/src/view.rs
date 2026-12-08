@@ -130,6 +130,8 @@ pub enum Act {
     Starter(&'static str),
     /// Trích dẫn (chuột phải lên câu trả lời): đoạn đang bôi đen, không thì cả tin nhắn.
     Quote(String),
+    /// Bấm ảnh trong tin đã gửi: mở ảnh (app mở trong trình soạn).
+    Open(std::path::PathBuf),
 }
 
 impl ChatApp {
@@ -647,7 +649,7 @@ impl ChatApp {
 
 /// Một dòng của khung chat: tin nhắn, nhóm bước làm việc, thẻ.
 #[allow(clippy::too_many_arguments)]
-pub fn row(ui: &mut Ui<'_>, s: &Session, start: usize, end: usize, running: bool, width: f32, c: &Chrome, acts: &mut Vec<Act>) {
+pub fn row(ui: &mut Ui<'_>, s: &Session, start: usize, end: usize, running: bool, width: f32, c: &Chrome, acts: &mut Vec<Act>, thumbs: &mut crate::thumb::Thumbs) {
     let it = &s.items[start];
     if it.is_work() {
         let live = running && end == s.items.len();
@@ -669,14 +671,33 @@ pub fn row(ui: &mut Ui<'_>, s: &Session, start: usize, end: usize, running: bool
                     if !text.is_empty() {
                         ui.text(&text).text_size(SM).selectable();
                     }
+                    // Ảnh đã gửi: ô thu nhỏ 110×76 (bản GPUI), bấm thì mở ảnh trong trình soạn. File không còn /
+                    // không giải mã được thì thẻ tên file (vẫn bấm mở được nếu file còn).
                     if !images.is_empty() {
-                        ui.flow().gap(4).children(|ui| {
-                            for img in &images {
+                        ui.flow().gap(6).children(|ui| {
+                            for (k, img) in images.iter().enumerate() {
                                 let name = img.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                                ui.row().gap(4).px(6).py(2).items_center().rounded_md().bg(c.bg.alpha(0.6)).children(|ui| {
-                                    ui.icon(IconName::Image).size(12).text_color(c.primary);
-                                    ui.text(name).text_size(XS);
+                                let clicked = ui.key(("sent-img", start, k), |ui| match thumbs.get_sized(img, MSG_THUMB.0, MSG_THUMB.1) {
+                                    Some(bmp) => {
+                                        let (_, r) = ui.stack().size(MSG_THUMB.0, MSG_THUMB.1).rounded_lg().overflow_hidden().border(1, c.border).bg(c.bg).children_with_response(|ui| {
+                                            ui.image(bmp).size(MSG_THUMB.0, MSG_THUMB.1).alt(&name);
+                                        });
+                                        if r.hovered() {
+                                            ui.set_cursor(cpui::CursorIcon::Pointer);
+                                        }
+                                        r.clicked()
+                                    }
+                                    None => {
+                                        let (_, r) = ui.row().gap(4).px(6).py(2).items_center().rounded_md().bg(c.bg.alpha(0.6)).children_with_response(|ui| {
+                                            ui.icon(IconName::Image).size(12).text_color(c.primary);
+                                            ui.text(&name).text_size(XS);
+                                        });
+                                        r.clicked() && img.is_file()
+                                    }
                                 });
+                                if clicked {
+                                    acts.push(Act::Open(img.clone()));
+                                }
                             }
                         });
                     }
@@ -775,6 +796,9 @@ pub fn row(ui: &mut Ui<'_>, s: &Session, start: usize, end: usize, running: bool
         Item::Thinking(_) | Item::Tool { .. } => {}
     }
 }
+
+/// Cỡ ảnh thu nhỏ trong tin đã gửi (bản GPUI: 110×76).
+const MSG_THUMB: (f32, f32) = (110.0, 76.0);
 
 /// Thẻ trích dẫn (bản GPUI): vạch màu bên trái, dòng nguồn nhỏ "❝ …", đoạn trích chữ mờ.
 fn quote_card(ui: &mut Ui<'_>, header: Option<&str>, body: &str, c: &Chrome) {
@@ -905,7 +929,7 @@ pub fn apply(s: &mut Session, acts: Vec<Act>) -> Option<&'static str> {
                 }
             }
             Act::Starter(t) => starter = Some(t),
-            Act::Quote(_) => {}
+            Act::Quote(_) | Act::Open(_) => {}
             Act::Answer(idx, decision, always) => {
                 if let Some(Item::Permission { id, tool, input, state, .. }) = s.items.get_mut(idx) {
                     let allow = decision == PermState::Allowed;

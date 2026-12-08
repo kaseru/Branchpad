@@ -12,25 +12,32 @@ use cpui::Bitmap;
 pub const W: f32 = 72.0;
 pub const H: f32 = 56.0;
 
-/// Bộ nhớ đệm ảnh thu nhỏ theo đường dẫn. `None`: không đọc / giải mã được (hiện thẻ tên file).
+/// Bộ nhớ đệm ảnh thu nhỏ theo (đường dẫn, cỡ ô). `None`: không đọc / giải mã được (hiện thẻ tên file).
 #[derive(Default)]
-pub struct Thumbs(HashMap<PathBuf, Option<Bitmap>>);
+pub struct Thumbs(HashMap<(PathBuf, u32, u32), Option<Bitmap>>);
 
 impl Thumbs {
+    /// Ảnh thu nhỏ cỡ ô soạn (72×56).
     pub fn get(&mut self, path: &Path) -> Option<&Bitmap> {
-        self.0.entry(path.to_path_buf()).or_insert_with(|| load(path)).as_ref()
+        self.get_sized(path, W, H)
+    }
+
+    /// Ảnh thu nhỏ cắt giữa cho kín ô `w × h` (điểm logic).
+    pub fn get_sized(&mut self, path: &Path, w: f32, h: f32) -> Option<&Bitmap> {
+        let (pw, ph) = ((w * 2.0) as u32, (h * 2.0) as u32);
+        self.0.entry((path.to_path_buf(), pw, ph)).or_insert_with(|| load(path, pw, ph)).as_ref()
     }
 
     /// Bỏ ảnh không còn đính kèm.
     pub fn retain(&mut self, keep: &[PathBuf]) {
-        self.0.retain(|p, _| keep.contains(p));
+        self.0.retain(|(p, ..), _| keep.contains(p));
     }
 }
 
-fn load(path: &Path) -> Option<Bitmap> {
+fn load(path: &Path, w: u32, h: u32) -> Option<Bitmap> {
     let bytes = std::fs::read(path).ok()?;
     let full = decode(&bytes)?;
-    cover(&full, (W * 2.0) as u32, (H * 2.0) as u32)
+    cover(&full, w, h)
 }
 
 fn decode(bytes: &[u8]) -> Option<Bitmap> {

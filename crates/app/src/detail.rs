@@ -453,10 +453,15 @@ impl RepoTab {
                     }
                 }
             }
-            Act::OpenFile(path) => {
-                let abs = self.repo.workdir().join(path);
-                self.open_in_editor(&abs);
-            }
+            // File trong commit / stash: mở bản ở đó (chỉ đọc), như bản GPUI.
+            Act::OpenFile(path) => match &self.detail {
+                Detail::Commit { info, .. } => self.open_revision(&info.id.clone(), &path),
+                Detail::Stash { name, .. } => self.open_revision(&name.clone(), &path),
+                _ => {
+                    let abs = self.repo.workdir().join(path);
+                    self.open_in_editor(&abs);
+                }
+            },
             Act::Stage(p) => self.stage(vec![p]),
             Act::Unstage(p) => self.unstage(vec![p]),
             Act::Discard(p, u) => self.confirm = Some((Confirm::Discard(vec![p], usize::from(u)), false)),

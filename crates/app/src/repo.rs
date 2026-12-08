@@ -129,6 +129,8 @@ pub struct RepoTab {
     pub collapsed: std::collections::BTreeSet<&'static str>,
     /// Thư mục nhánh / remote ở tab Git người dùng đã mở (`true`) hoặc đóng (`false`); chưa có thì theo mặc định.
     pub ref_open: std::collections::BTreeMap<String, bool>,
+    /// File đang chọn ở cây file (⌘ / ⇧-click chọn nhiều để so sánh).
+    pub files_sel: Vec<PathBuf>,
 }
 
 /// Phần nặng khi mở repo (các lệnh `git`, đọc thư mục gốc, nội dung HEAD của file đang mở), chạy được ở
@@ -197,7 +199,7 @@ impl Preload {
 }
 
 /// Nội dung file trong HEAD (để đánh dấu dòng đã đổi); file mới / không theo dõi thì `None`.
-fn base_of(repo: &Repo, path: &Path) -> Option<String> {
+pub(crate) fn base_of(repo: &Repo, path: &Path) -> Option<String> {
     let rel = path.strip_prefix(repo.workdir()).ok()?.to_string_lossy().replace('\\', "/");
     let bytes = repo.show_file("HEAD", &rel).ok()?;
     String::from_utf8(bytes).ok()
@@ -234,6 +236,8 @@ impl RepoTab {
         let mut collapsed = std::collections::BTreeSet::new();
         collapsed.insert("remotes");
         collapsed.insert("tags");
+        // Như bản GPUI: OPEN EDITORS thu gọn sẵn.
+        collapsed.insert("open_editors");
         let mut tab = Self {
             name,
             index: StatusIndex::new(&status),
@@ -247,7 +251,7 @@ impl RepoTab {
             history,
             detail: Detail::None,
             detail_loader,
-            editor: Editor::with_auto_save(settings.auto_save),
+            editor: Editor::new(settings.auto_save, Some(waker.clone())),
             search: Search::default(),
             chat,
             side: match state.sidebar.as_str() {
@@ -280,6 +284,7 @@ impl RepoTab {
             unread: None,
             change_sel: std::collections::BTreeSet::new(),
             change_anchor: None,
+            files_sel: Vec::new(),
             collapsed,
             ref_open: std::collections::BTreeMap::new(),
             repo,
@@ -287,8 +292,9 @@ impl RepoTab {
         if let Some(e) = status_err {
             tab.note(e, true);
         }
+        let git = tab.repo.is_git();
         for (f, base) in bases {
-            tab.editor.open(&f, base);
+            tab.editor.open(&f, true, move || crate::code::Base::from_head(base, git));
         }
         // Chọn lại file đang mở lúc tắt app.
         if let Some(i) = state.active_file.as_ref().and_then(|a| tab.editor.tabs.iter().position(|t| t.path == *a)) {
@@ -535,6 +541,7 @@ impl RepoTab {
         if ui.action(Command::CloseTab) {
             self.editor.close_active();
         }
+        self.editor_actions(ui);
         if ui.action(Command::NewFile) {
             // Như bản GPUI: mở tab "Untitled-N" trống, tên chỉ hỏi khi lưu.
             self.editor.new_untitled(self.repo.workdir());
@@ -704,22 +711,12 @@ impl RepoTab {
     }
 
     pub fn open_in_editor(&mut self, path: &Path) {
+        self.open_file(path, true);
+    }
+
+    /// Hiện cột trình soạn (mở file, bấm OPEN EDITORS…).
+    pub fn reveal_editor(&mut self) {
         self.show_editor = true;
-        let base = self.git_base(path);
-        self.editor.open(path, base);
-    }
-
-    /// HEAD đổi (commit, checkout…): so lại các file đang mở với bản mới trong git.
-    fn refresh_editor_bases(&mut self) {
-        let bases: Vec<Option<String>> = self.editor.tabs.iter().map(|t| self.git_base(&t.path)).collect();
-        for (tab, base) in self.editor.tabs.iter_mut().zip(bases) {
-            tab.view.set_base(base);
-        }
-    }
-
-    /// Nội dung file trong HEAD (để đánh dấu dòng đã đổi); file mới / không theo dõi thì `None`.
-    pub fn git_base(&self, path: &Path) -> Option<String> {
-        base_of(&self.repo, path)
     }
 
     pub fn reveal(&mut self, path: &Path) {
@@ -980,9 +977,9 @@ impl RepoTab {
     pub fn saved_state(&self) -> branchpad_core::settings::RepoState {
         let (agent_sessions, agent_active) = self.chat.open_session_ids();
         branchpad_core::settings::RepoState {
-            // Tab "Untitled" chưa có trên đĩa: không mở lại.
-            open_files: self.editor.tabs.iter().filter(|t| !t.untitled).map(|t| t.path.clone()).collect(),
-            active_file: self.editor.tabs.get(self.editor.active).filter(|t| !t.untitled).map(|t| t.path.clone()),
+            // Tab "Untitled" chưa có trên đĩa, tab bản ở commit / so sánh: không mở lại.
+            open_files: self.editor.tabs.iter().filter(|t| t.restorable()).map(|t| t.path.clone()).collect(),
+            active_file: self.editor.tabs.get(self.editor.active).filter(|t| t.restorable()).map(|t| t.path.clone()),
             show_agent: self.show_agent,
             hide_editor: !self.show_editor,
             sidebar: match self.side {

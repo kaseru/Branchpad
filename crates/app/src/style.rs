@@ -273,7 +273,74 @@ pub fn file_icon(name: &str) -> (IconName, Color) {
     }
 }
 
+/// Các font chữ đều chọn được trong Cài đặt (`mono_font`, bản GPUI `settings_view.rs:605`): (giá trị lưu, tên
+/// hiện). Mục đầu là font chữ đều mặc định của hệ thống.
+pub const MONO_FONTS: [(&str, &str); 4] =
+    [(branchpad_core::settings::DEFAULT_MONO_FONT, "System"), ("SF Mono", "SF Mono"), ("JetBrains Mono", "JetBrains"), ("Fira Code", "Fira Code")];
+
+/// Font đang chọn: 0 = mặc định của hệ thống, k = `MONO_FONTS[k]`.
+static MONO_PICK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Đã thêm các font chữ đều vào bộ font của cửa sổ (`add_mono_fonts`); chưa thêm (test, ảnh chụp) thì luôn dùng
+/// font mặc định, vì `FontKind::Custom` không có trong bộ font sẽ vẽ bằng font giao diện.
+static MONO_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Thêm mỗi font chữ đều (trừ mục mặc định) thành một chồng font của cửa sổ, theo thứ tự `MONO_FONTS`: font
+/// không có trên máy thì rơi về font chữ đều mặc định.
+pub fn add_mono_fonts(fonts: &mut cpui::FontSet) {
+    for (name, _) in &MONO_FONTS[1..] {
+        fonts.add(cpui::FontStack::monospaced(vec![cpui::FontSpec::Name((*name).into())]));
+    }
+    MONO_READY.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Chọn font chữ đều theo giá trị cài đặt `mono_font` (lạ thì dùng mặc định).
+pub fn set_mono_font(name: &str) {
+    let k = MONO_FONTS.iter().position(|(v, _)| *v == name).unwrap_or(0);
+    MONO_PICK.store(k, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Font chữ đều cỡ `size` theo Cài đặt (trình soạn; khung diff / blame dùng chung được).
+pub fn mono(size: f32) -> cpui::Font {
+    let k = MONO_PICK.load(std::sync::atomic::Ordering::Relaxed);
+    if k == 0 || !MONO_READY.load(std::sync::atomic::Ordering::Relaxed) {
+        return cpui::Font::mono(size);
+    }
+    cpui::Font::new(cpui::FontKind::Custom((k - 1) as u8), size)
+}
+
 /// Màu thư mục (bản GPUI: hsl 209°, 50%, 62%).
 pub fn folder_color() -> Color {
     hsl(209.0, 0.5, 0.62)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Font chữ đều chọn trong Cài đặt vẽ bằng chồng font riêng, vẫn là chữ đều (font không có trên máy thì rơi về
+    /// font chữ đều mặc định, không phải font giao diện).
+    #[test]
+    fn mono_font_choices_stay_monospaced() {
+        let mut fonts = cpui::FontSet::default();
+        add_mono_fonts(&mut fonts);
+        let mut target = cpui::Offscreen::with_fonts(200.0, 100.0, 1.0, &fonts).unwrap();
+        let mut ctx = cpui::Context::new(Theme::dark());
+        struct Probe(Vec<(f32, f32)>);
+        impl cpui::App for Probe {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0 = (1..MONO_FONTS.len())
+                    .map(|k| {
+                        let f = cpui::Font::new(cpui::FontKind::Custom((k - 1) as u8), 14.0);
+                        (ui.font_system().measure(f, "iiii"), ui.font_system().measure(f, "MMMM"))
+                    })
+                    .collect();
+            }
+        }
+        let mut probe = Probe(Vec::new());
+        ctx.frame(&mut target, &mut probe);
+        assert_eq!(probe.0.len(), 3);
+        for (narrow, wide) in probe.0 {
+            assert!((narrow - wide).abs() < 0.5, "{narrow} vs {wide}");
+        }
+    }
 }

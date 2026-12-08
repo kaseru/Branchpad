@@ -60,6 +60,11 @@ cpui::actions! {
         PrevTab = "prev_tab",
         OpenSettings = "open_settings",
         DiscardSelected = "discard_selected",
+        GotoLine = "goto_line",
+        TogglePreview = "toggle_preview",
+        ZoomIn = "zoom_in",
+        ZoomOut = "zoom_out",
+        ZoomReset = "zoom_reset",
     }
 }
 
@@ -94,6 +99,12 @@ fn keymap() -> Keymap {
         .bind("ctrl-tab", Command::NextTab)
         .bind("ctrl-shift-tab", Command::PrevTab)
         .bind("mod-,", Command::OpenSettings)
+        .bind("ctrl-g", Command::GotoLine)
+        .bind("mod-shift-v", Command::TogglePreview)
+        .bind("mod-=", Command::ZoomIn)
+        .bind("mod-shift-=", Command::ZoomIn)
+        .bind("mod--", Command::ZoomOut)
+        .bind("mod-0", Command::ZoomReset)
         // Bỏ thay đổi file đang chọn ở mọi chỗ trong repo (ô nhập chữ giữ ⌘⌫ cho mình), bản GPUI `actions.rs:187`.
         // Ctrl+Shift+D đứng trước: thanh menu hiện và bấm phím đầu, ô nhập chữ không giữ phím này.
         .bind("ctrl-shift-d", Command::DiscardSelected)
@@ -157,16 +168,16 @@ fn menu_bar(km: &Keymap) -> Vec<NativeMenu> {
                 Sep,
                 Key(t!("actions.edit.find"), "mod-f"),
                 Key(t!("actions.edit.toggle_word_wrap"), "alt-z"),
-                Key(t!("actions.edit.zoom_in"), "mod-="),
-                Key(t!("actions.edit.zoom_out"), "mod--"),
-                Key(t!("actions.edit.zoom_reset"), "mod-0"),
+                Cmd(t!("actions.edit.zoom_in"), Command::ZoomIn),
+                Cmd(t!("actions.edit.zoom_out"), Command::ZoomOut),
+                Cmd(t!("actions.edit.zoom_reset"), Command::ZoomReset),
                 Key(t!("actions.edit.duplicate_line"), "mod-shift-d"),
                 Key(t!("actions.edit.delete_line"), "mod-shift-k"),
                 Key(t!("actions.edit.move_line_up"), "alt-up"),
                 Key(t!("actions.edit.move_line_down"), "alt-down"),
                 Sep,
                 Cmd(t!("actions.edit.find_in_files"), Command::FindInFiles),
-                Key(t!("actions.edit.goto_line"), "ctrl-g"),
+                Cmd(t!("actions.edit.goto_line"), Command::GotoLine),
                 Key(t!("actions.edit.toggle_comment"), "mod-/"),
             ],
         ),
@@ -281,6 +292,7 @@ fn main() -> Result<(), cpui::Error> {
     let font = settings.ui_font_size;
     code::set_editor_font(settings.editor_font_size);
     style::set_row_h(settings.row_height);
+    style::set_mono_font(&settings.mono_font);
     let (light, dark) = (style::theme(&light, font), style::theme(&dark, font));
     let mut app = workspace::Workspace::new(settings, paths);
     if let Some(out) = snap {
@@ -294,11 +306,13 @@ fn main() -> Result<(), cpui::Error> {
     }
     let keymap = keymap();
     cpui::set_menu_bar(menu_bar(&keymap));
-    let options = Options::new("Branchpad")
+    let mut options = Options::new("Branchpad")
         .size(1440, 900)
         .min_size(900, 560)
         .integrated_title_bar(true)
         .themes(light, dark)
         .keymap(keymap);
+    // Các font chữ đều chọn được trong Cài đặt (trình soạn).
+    style::add_mono_fonts(&mut options.fonts);
     cpui::run(options, app)
 }

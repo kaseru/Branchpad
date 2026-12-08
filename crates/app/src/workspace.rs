@@ -283,6 +283,15 @@ impl Workspace {
         for p in requested {
             self.open(ui, p);
         }
+        // Cmd+= / Cmd+- / Cmd+0: cỡ chữ trình soạn cho mọi tab của mọi repo, lưu vào Cài đặt (bản GPUI
+        // `workspace.rs:774`), bấm ở đâu cũng được.
+        let size = self.settings.editor_font_size;
+        for (cmd, next) in [(Command::ZoomIn, size + 1.0), (Command::ZoomOut, size - 1.0), (Command::ZoomReset, 14.0)] {
+            if ui.action(cmd) {
+                self.settings.editor_font_size = next.clamp(9.0, 40.0);
+                self.apply_settings(ui, crate::settings_view::Changes { editor_font: true, ..Default::default() });
+            }
+        }
         let n = self.tabs.len();
         if n > 0 {
             if ui.action(Command::NextRepo) {
@@ -530,6 +539,7 @@ impl Workspace {
         }
         if ch.editor_font {
             crate::code::set_editor_font(s.editor_font_size);
+            style::set_mono_font(&s.mono_font);
             for tab in &mut self.tabs {
                 for f in &mut tab.editor.tabs {
                     f.view.font_size = s.editor_font_size;
@@ -556,6 +566,7 @@ impl Workspace {
     fn apply_settings_for_test(&mut self) {
         crate::style::init(&self.settings.theme);
         crate::code::set_editor_font(self.settings.editor_font_size);
+        crate::style::set_mono_font(&self.settings.mono_font);
     }
 
     /// Màn chờ lúc mở lại repo (bản GPUI cũng có): cửa sổ hiện ngay, repo nạp ở luồng nền.

@@ -1,7 +1,9 @@
 //! Trình soạn code (GĐ5b): một canvas nhận chữ (cả bộ gõ tiếng Việt) và phím soạn thảo, chỉ vẽ các dòng đang
-//! thấy. Có số dòng, vạch dòng thêm / sửa / xoá so với git, tô màu tree-sitter, tìm / thay, đến dòng, bật / tắt
-//! chú thích, nhân đôi / xoá / chuyển dòng, phóng to chữ.
+//! thấy. Có số dòng, vạch dòng thêm / sửa / xoá so với git (cả thước bên phải), tô màu tree-sitter, tìm / thay,
+//! đến dòng, bật / tắt chú thích, nhân đôi / xoá / chuyển dòng, menu chuột phải.
 
+use std::sync::mpsc::{self, Receiver};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use branchpad_core::LineMarkKind;
@@ -10,6 +12,15 @@ use cpui::{Color, Font, Key, Rect, Response, Shortcut, Sizing, Ui};
 use crate::buffer::{Buffer, Pos};
 use crate::highlight::{palette, Highlighter, Span};
 use crate::style::{self, Pal, XS};
+use crate::t;
+
+/// File lớn hơn mức này hoặc có dòng dài hơn `HIGHLIGHT_MAX_LINE` thì không tô màu (bản GPUI `editor.rs:41`).
+const HIGHLIGHT_MAX_BYTES: usize = 1024 * 1024;
+const HIGHLIGHT_MAX_LINE: usize = 5000;
+/// File lớn hơn mức này chỉ đánh dấu dòng khi mở / đổi bản gốc, không tính lại khi gõ (bản GPUI `editor.rs:37`).
+const LIVE_MARKS_BYTES: usize = 512 * 1024;
+/// Bề rộng thước vạch thay đổi bên phải.
+const RULER_W: f32 = 4.0;
 
 /// Trạng thái thanh tìm / thay.
 #[derive(Default)]
@@ -18,6 +29,74 @@ pub struct Find {
     pub replace: String,
     pub case: bool,
     pub focus: bool,
+    /// Các chỗ khớp (theo thứ tự) và khoá tính chúng (phiên bản nội dung, chữ tìm, phân biệt hoa thường): chỉ
+    /// quét lại cả file khi một trong ba đổi, không phải mỗi khung hình.
+    matches: Vec<(Pos, Pos)>,
+    key: Option<(u64, String, bool)>,
+}
+
+/// Bản gốc để đánh dấu dòng thêm / sửa / xoá.
+#[derive(Clone, Default)]
+pub enum Base {
+    /// Không đánh dấu: file chưa đặt tên, bản ở commit cũ, thư mục không có git.
+    #[default]
+    None,
+    /// File chưa có trong git: mọi dòng là dòng thêm (bản GPUI `editor.rs:216`).
+    Untracked,
+    /// Nội dung ở HEAD.
+    Head(Arc<str>),
+}
+
+impl Base {
+    /// Có nội dung ở HEAD thì so với nó; không có mà ở trong repo git thì là file chưa theo dõi.
+    pub fn from_head(head: Option<String>, git: bool) -> Base {
+        match head {
+            Some(s) => Base::Head(s.into()),
+            None if git => Base::Untracked,
+            None => Base::None,
+        }
+    }
+}
+
+/// Vạch dòng thay đổi của cả file: từng dòng (lề) và các đoạn liền nhau cùng loại (thước bên phải).
+#[derive(Default)]
+struct Marks {
+    lines: Vec<Option<LineMarkKind>>,
+    /// (dòng đầu, số dòng, loại).
+    runs: Vec<(usize, usize, LineMarkKind)>,
+}
+
+/// Đánh dấu dòng của `text` so với `base` (chạy ở luồng nền: diff cả file).
+fn compute_marks(base: &Base, text: &str) -> Marks {
+    let n = text.split('\n').count();
+    let list: Vec<(usize, LineMarkKind)> = match base {
+        Base::None => Vec::new(),
+        // Như bản GPUI: dòng trống sau dấu xuống dòng cuối không tính.
+        Base::Untracked => (0..text.lines().count().max(1)).map(|l| (l, LineMarkKind::Added)).collect(),
+        Base::Head(b) => branchpad_core::line_marks(b, text).into_iter().map(|m| (m.line, m.kind)).collect(),
+    };
+    let mut marks = Marks { lines: vec![None; n], runs: Vec::new() };
+    for (line, kind) in list {
+        if let Some(slot) = marks.lines.get_mut(line) {
+            *slot = Some(kind);
+        }
+        match marks.runs.last_mut() {
+            Some((start, len, k)) if *k == kind && *start + *len == line => *len += 1,
+            _ => marks.runs.push((line, 1, kind)),
+        }
+    }
+    marks
+}
+
+/// Việc chọn ở menu chuột phải.
+#[derive(Clone, Copy)]
+enum MenuAct {
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
 }
 
 pub struct CodeView {
@@ -33,11 +112,14 @@ pub struct CodeView {
     view_w: f32,
     /// Lần bấm chuột trước (thời điểm, x, y, số lần liên tiếp) để nhận bấm đúp / ba lần.
     last_click: Option<(Instant, f32, f32, u32)>,
-    /// Nội dung trong git (HEAD) để đánh dấu dòng; `None` = file mới / không theo dõi.
-    base: Option<String>,
-    marks: Vec<Option<LineMarkKind>>,
+    base: Base,
+    marks: Marks,
     marks_version: u64,
     marks_at: Instant,
+    /// Đang tính vạch dòng ở luồng nền.
+    marks_job: Option<Receiver<Marks>>,
+    /// Đã tính vạch dòng với bản gốc hiện tại (file lớn chỉ tính lần đầu).
+    marks_ready: bool,
     /// Vị trí cuộn dọc đọc từ vùng cuộn của CPUI (trượt mượt, quán tính như khung chat).
     scroll_y: f32,
     scroll_x: f32,
@@ -47,7 +129,7 @@ pub struct CodeView {
     /// Đưa con trỏ vào tầm nhìn ở khung hình tới.
     follow: bool,
     pub focus: bool,
-    /// Lấy focus ở khung hình tới (vừa mở file / đến dòng).
+    /// Lấy focus ở khung hình tới (vừa mở file / đến dòng / chọn tab).
     want_focus: bool,
     preedit: String,
     pub find: Option<Find>,
@@ -93,7 +175,7 @@ fn disp(s: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// Cỡ chữ trình soạn trong Cài đặt (`editor_font_size`), dùng cho tab mới mở và Cmd+0.
+/// Cỡ chữ trình soạn trong Cài đặt (`editor_font_size`, đổi bằng Cmd+= / Cmd+- / Cmd+0), cho tab mới mở.
 static EDITOR_FONT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 pub fn set_editor_font(size: f32) {
@@ -105,14 +187,20 @@ pub fn editor_font() -> f32 {
     if size >= 9.0 { size } else { 14.0 }
 }
 
+/// Bộ tô màu cho nội dung `buf`; file quá lớn hoặc có dòng quá dài (file nén một dòng) thì không tô.
+fn highlighter(lang: &str, buf: &Buffer) -> Option<Highlighter> {
+    let huge = buf.text_len() > HIGHLIGHT_MAX_BYTES || buf.lines.iter().any(|l| l.len() > HIGHLIGHT_MAX_LINE);
+    if huge { None } else { Highlighter::new(lang) }
+}
+
 impl CodeView {
-    pub fn new(text: &str, path: &std::path::Path, base: Option<String>) -> Self {
+    pub fn new(text: &str, path: &std::path::Path, base: Base) -> Self {
         let lang = branchpad_core::language_for(path);
-        let size = editor_font();
+        let buf = Buffer::from_text(text);
         Self {
-            buf: Buffer::from_text(text),
+            hl: highlighter(lang, &buf),
+            buf,
             lang,
-            hl: Highlighter::new(lang),
             spans: Vec::new(),
             hl_version: u64::MAX,
             hl_range: 0..0,
@@ -120,9 +208,11 @@ impl CodeView {
             view_w: 600.0,
             last_click: None,
             base,
-            marks: Vec::new(),
+            marks: Marks::default(),
             marks_version: u64::MAX,
             marks_at: Instant::now() - Duration::from_secs(10),
+            marks_job: None,
+            marks_ready: false,
             scroll_y: 0.0,
             scroll_x: 0.0,
             area: None,
@@ -133,7 +223,7 @@ impl CodeView {
             preedit: String::new(),
             find: None,
             goto: None,
-            font_size: if size > 0.0 { size } else { 14.0 },
+            font_size: editor_font(),
             read_only: false,
             demo_done: false,
             wrap: true,
@@ -154,6 +244,11 @@ impl CodeView {
         self.want_focus = true;
     }
 
+    /// Lấy focus ở khung hình tới (chọn tab, mở lại file đang mở).
+    pub fn focus(&mut self) {
+        self.want_focus = true;
+    }
+
     pub fn language(&self) -> &'static str {
         self.lang
     }
@@ -163,38 +258,48 @@ impl CodeView {
         let lang = branchpad_core::language_for(path);
         if lang != self.lang {
             self.lang = lang;
-            self.hl = Highlighter::new(lang);
+            self.hl = highlighter(lang, &self.buf);
             self.hl_version = u64::MAX;
         }
     }
 
-    /// Đặt lại nội dung (file đổi trên đĩa), giữ vị trí cuộn.
+    /// Nội dung đổi trên đĩa: thay bằng `text` như một lần sửa (Cmd+Z lấy lại bản cũ), giữ con trỏ và vị trí
+    /// cuộn (bản GPUI `editor.rs:66`).
     pub fn reload(&mut self, text: &str) {
-        let (cur, version) = (self.buf.cur, self.buf.version);
-        self.buf = Buffer::from_text(text);
-        self.buf.cur = self.buf.clamp(cur);
-        // Số phiên bản tăng tiếp: buffer mới bắt đầu từ 0, nếu file chưa sửa (cũng 0) thì cache theo phiên bản
-        // (hàng gập dòng) tưởng nội dung không đổi và cắt chữ mới theo vị trí của chữ cũ → crash.
-        self.buf.version = version + 1;
+        let crlf = text.contains("\r\n");
+        let text = text.replace("\r\n", "\n");
+        self.buf.crlf = crlf;
+        if self.buf.same_text(&text) {
+            return;
+        }
+        self.buf.replace_all(&text, self.buf.cur.line, true);
+        self.hl = highlighter(self.lang, &self.buf);
         self.hl_version = u64::MAX;
-        self.marks_version = u64::MAX;
-        self.rows_key.0 = u64::MAX;
+        self.marks_ready = false;
     }
 
-    pub fn set_base(&mut self, base: Option<String>) {
+    pub fn set_base(&mut self, base: Base) {
         self.base = base;
         self.marks_version = u64::MAX;
+        self.marks_ready = false;
+    }
+
+    /// Có tô màu không (file lớn / dòng quá dài thì tắt).
+    #[cfg(test)]
+    fn highlighted(&self) -> bool {
+        self.hl.is_some()
     }
 
     fn font(&self) -> Font {
-        Font::mono(self.font_size)
+        style::mono(self.font_size)
     }
 
     fn line_h(&self) -> f32 {
         (self.font_size * 1.5).round()
     }
 
-    fn refresh(&mut self) {
+    /// Tô màu vùng thấy, nhận / chạy việc đánh dấu dòng. Trả về `true` khi còn việc chờ (cần vẽ lại sau).
+    fn refresh(&mut self) -> bool {
         let v = self.buf.version;
         let lh = self.line_h();
         // Vùng thấy tính theo hàng hiển thị (gập dòng) của lần vẽ trước, đổi ra dòng.
@@ -213,28 +318,45 @@ impl CodeView {
             self.hl_range = range;
             self.hl_version = v;
         }
-        // Đánh dấu dòng so với git: tối đa 4 lần / giây khi đang gõ.
-        if self.marks_version != v && self.marks_at.elapsed() > Duration::from_millis(250) {
-            self.marks = vec![None; self.buf.lines.len()];
-            if let Some(base) = &self.base {
-                for m in branchpad_core::line_marks(base, &self.buf.text()) {
-                    if let Some(slot) = self.marks.get_mut(m.line) {
-                        *slot = Some(m.kind);
-                    }
-                }
-            }
-            self.marks_version = v;
-            self.marks_at = Instant::now();
+        // Đánh dấu dòng so với git ở luồng nền: tối đa 4 lần / giây khi đang gõ; file lớn chỉ lần đầu.
+        if let Some(m) = self.marks_job.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.marks = m;
+            self.marks_job = None;
+            self.marks_ready = true;
         }
+        if self.marks_version == v || self.marks_job.is_some() {
+            return self.marks_job.is_some();
+        }
+        if matches!(self.base, Base::None) {
+            self.marks = Marks::default();
+            self.marks_version = v;
+            return false;
+        }
+        if self.marks_ready && self.buf.text_len() > LIVE_MARKS_BYTES {
+            self.marks_version = v;
+            return false;
+        }
+        if self.marks_at.elapsed() < Duration::from_millis(250) {
+            return true;
+        }
+        let (tx, rx) = mpsc::channel();
+        let (base, text) = (self.base.clone(), self.buf.text());
+        std::thread::spawn(move || {
+            let _ = tx.send(compute_marks(&base, &text));
+        });
+        self.marks_job = Some(rx);
+        self.marks_version = v;
+        self.marks_at = Instant::now();
+        true
     }
 
-    /// Vị trí x (tính từ đầu chữ) của cột `col` trong dòng `line`.
-    fn x_of(&self, ui: &Ui<'_>, cw: f32, line: usize, col: usize) -> f32 {
-        let s = &self.buf.lines[line][..col];
-        if s.is_ascii() && !s.contains('\t') {
-            s.len() as f32 * cw
-        } else {
-            ui.font_system().measure(self.font(), &disp(s))
+    /// Các chỗ khớp của thanh tìm cho nội dung hiện tại (quét lại khi nội dung / chữ tìm đổi).
+    fn refresh_matches(&mut self) {
+        let Some(f) = self.find.as_mut() else { return };
+        let key = (self.buf.version, f.query.clone(), f.case);
+        if f.key.as_ref() != Some(&key) {
+            f.matches = self.buf.find_all(&f.query, f.case);
+            f.key = Some(key);
         }
     }
 
@@ -279,7 +401,10 @@ impl CodeView {
         // Thanh tìm / thay có thể sửa chữ (Replace, All): tô màu sau đó để màu khớp chữ sẽ vẽ.
         self.find_bar(ui, &p);
         self.goto_bar(ui);
-        self.refresh();
+        if self.refresh() {
+            ui.request_repaint_after(Duration::from_millis(50));
+        }
+        self.refresh_matches();
         let font = self.font();
         let cw = ui.font_system().measure(font, "M");
         let lh = self.line_h();
@@ -293,7 +418,6 @@ impl CodeView {
         let sel = self.buf.selection();
         let cur = self.buf.cur;
         let (sy, sx) = (self.scroll_y, if self.wrap { 0.0 } else { self.scroll_x });
-        let matches: Vec<(Pos, Pos)> = self.find.as_ref().map(|f| self.buf.find_all(&f.query, f.case)).unwrap_or_default();
         let focused = self.focus;
         // Con trỏ nhấp nháy cùng nhịp với ô nhập của CPUI (chỉ khi có focus).
         let caret_on = focused && cpui::caret_visible(ui);
@@ -303,13 +427,17 @@ impl CodeView {
         let first_block = ((sy / lh) as usize / BLOCK).saturating_sub(1);
         let last_block = (((sy + view_h) / lh) as usize / BLOCK + 2).min(nrows.div_ceil(BLOCK));
         let fs = self.font_size;
+        let ro = self.read_only;
+        let mut menu = None;
         // Ô nhận phím và chữ từ bộ gõ (focus ở đây; các khối chữ chỉ để vẽ).
         let ime = ui.canvas(Sizing::FILL, 1).ime().focusable().paint(|pt| {
             let (w, h) = pt.size();
             pt.rect(Rect::new(0.0, 0.0, w, h), p.bg);
         });
-        // Các khối `BLOCK` hàng trong vùng cuộn của CPUI (trượt mượt); khối ngoài tầm nhìn là khoảng trống.
-        let (scroll, frame) = ui.column().w_fill().h_fill().children_with_response(|ui| {
+        // Các khối `BLOCK` hàng trong vùng cuộn của CPUI (trượt mượt); khối ngoài tầm nhìn là khoảng trống. Bên
+        // phải là thước vạch thay đổi của cả file (bản GPUI `editor.rs:1339`).
+        let (scroll, frame) = ui.row().w_fill().h_fill().children_with_response(|ui| {
+            let matches: &[(Pos, Pos)] = self.find.as_ref().map_or(&[], |f| &f.matches);
             let (_, scroll) = ui.scroll().w_fill().h_fill().children_with_response(|ui| {
                 if first_block > 0 {
                     ui.key("above", |ui| ui.column().w_fill().h(first_block as f32 * BLOCK as f32 * lh).children(|_| {}));
@@ -317,7 +445,7 @@ impl CodeView {
                 for blk in first_block..last_block {
                     let (r0, r1) = (blk * BLOCK, ((blk + 1) * BLOCK).min(nrows));
                     let rows = &self.rows[r0..r1];
-                    ui.key(("blk", blk), |ui| {
+                    let r = ui.key(("blk", blk), |ui| {
                         ui.canvas(Sizing::FILL, (r1 - r0) as f32 * lh).paint(|pt| {
                             let (w, _) = pt.size();
                             let measure = |pt: &cpui::Painter<'_>, s: &str| -> f32 {
@@ -350,7 +478,9 @@ impl CodeView {
                                         pt.rect(Rect::new(x0, y, (x1 - x0).max(2.0), lh), p.primary.alpha(0.30));
                                     }
                                 }
-                                for (ma, mb) in matches.iter().filter(|(ma, mb)| ma.line == li && ma.col < b && mb.col > a) {
+                                // Chỗ khớp tìm trong hàng (danh sách đã xếp theo vị trí: tìm nhị phân tới dòng).
+                                let from = matches.partition_point(|m| m.0.line < li);
+                                for (ma, mb) in matches[from..].iter().take_while(|m| m.0.line == li).filter(|(ma, mb)| ma.col < b && mb.col > a) {
                                     let x0 = x_of(pt, ma.col);
                                     let x1 = x_of(pt, mb.col);
                                     pt.rounded(Rect::new(x0 - 1.0, y + 1.0, x1 - x0 + 2.0, lh - 2.0), 3.0, p.warning.alpha(0.35));
@@ -384,7 +514,7 @@ impl CodeView {
                                     let c = if li == cur.line { p.fg } else { p.muted.alpha(0.7) };
                                     pt.text(font, (gutter - 14.0 - n.len() as f32 * cw, y + ty), &n, c);
                                 }
-                                match self.marks.get(li).copied().flatten() {
+                                match self.marks.lines.get(li).copied().flatten() {
                                     Some(LineMarkKind::Added) => pt.rect(Rect::new(gutter - 6.0, y, 4.0, lh), p.success),
                                     Some(LineMarkKind::Modified) => pt.rect(Rect::new(gutter - 6.0, y, 4.0, lh), p.warning),
                                     Some(LineMarkKind::Deleted) if a == 0 => pt.rect(Rect::new(gutter - 8.0, y - 2.0, 8.0, 4.0), p.danger),
@@ -406,10 +536,15 @@ impl CodeView {
                             }
                         })
                     });
+                    // Menu chuột phải (bản GPUI `editor.rs:78`): mỗi khối chữ là một đích bấm.
+                    if let Some(Some(act)) = ui.context_menu(&r).children(|ui| edit_menu(ui, ro)) {
+                        menu = Some(act);
+                    }
                 }
                 let below = nrows.saturating_sub(last_block * BLOCK) as f32 * lh + view_h * 0.5;
                 ui.key("below", |ui| ui.column().w_fill().h(below).children(|_| {}));
             });
+            self.ruler(ui, &p);
             scroll
         });
         self.area = Some(scroll);
@@ -420,11 +555,15 @@ impl CodeView {
         self.view_rect = frame.rect();
         if frame.rect().h > 0.0 {
             self.view_h = frame.rect().h;
-            self.view_w = frame.rect().w;
+            self.view_w = frame.rect().w - RULER_W;
         }
         self.handle_mouse(ui, &ime, &frame, &scroll, cw, lh, text_x);
         if ime.focused() {
-            ev.save |= self.handle_keys(ui, &ime, cw, lh, text_x);
+            ev.save |= self.handle_keys(ui, &ime, cw, lh);
+        }
+        if let Some(act) = menu {
+            self.menu_action(ui, act);
+            ui.focus(&ime);
         }
         // Nội dung có thể vừa đổi: hàng hiển thị phải khớp trước khi cuộn theo con trỏ / đặt ô bộ gõ.
         self.layout(ui, cw, self.text_w);
@@ -437,6 +576,24 @@ impl CodeView {
         let cy = row as f32 * lh - self.scroll_y;
         ui.set_ime_caret(&ime, Rect::new(v.x + cx, v.y + cy, 2.0, lh));
         ev
+    }
+
+    /// Thước dọc 4 px bên phải: vị trí các dòng thêm / sửa / xoá trên cả file.
+    fn ruler(&self, ui: &mut Ui<'_>, p: &Pal) {
+        let total = self.buf.lines.len().max(1) as f32;
+        ui.canvas(RULER_W, Sizing::FILL).paint(|pt| {
+            let (w, h) = pt.size();
+            pt.rect(Rect::new(0.0, 0.0, w, h), p.bg);
+            for &(line, len, kind) in &self.marks.runs {
+                let c = match kind {
+                    LineMarkKind::Added => p.success,
+                    LineMarkKind::Modified => p.warning,
+                    LineMarkKind::Deleted => p.danger,
+                };
+                let y = h * line as f32 / total;
+                pt.rect(Rect::new(0.0, y, w, (h * len as f32 / total).max(2.0)), c);
+            }
+        });
     }
 
     /// Chia các dòng thành hàng hiển thị theo bề rộng `max_w` (gập ở dấu cách nếu được).
@@ -554,7 +711,7 @@ impl CodeView {
             let row = (((py - v.y + me.scroll_y) / lh).floor().max(0.0) as usize).min(me.rows.len().saturating_sub(1));
             me.pos_at(ui, cw, row, (px - v.x - text_x + sx).max(0.0))
         };
-        let inside = px >= v.x && py >= v.y && px < v.x + v.w && py < v.y + v.h;
+        let inside = px >= v.x && py >= v.y && px < v.x + v.w - RULER_W && py < v.y + v.h;
         // Bấm nhiều lần: đếm theo khoảng thời gian và vị trí (các khối chữ là canvas thường).
         if ui.input().pressed && inside {
             let now = Instant::now();
@@ -590,10 +747,49 @@ impl CodeView {
         }
     }
 
+    /// Chép / cắt; không chọn gì thì cả dòng (như bản GPUI).
+    fn copy_cut(&mut self, ui: &mut Ui<'_>, cut: bool) {
+        let before = self.buf.cur;
+        let whole = self.buf.selection().is_none();
+        if whole {
+            self.buf.select_line(self.buf.cur.line);
+        }
+        if let Some(t) = self.buf.selected_text() {
+            ui.copy_text(t);
+        }
+        if cut && !self.read_only {
+            self.buf.backspace(false);
+        } else if whole {
+            self.buf.anchor = None;
+            self.buf.cur = before;
+        }
+    }
+
+    fn menu_action(&mut self, ui: &mut Ui<'_>, act: MenuAct) {
+        match act {
+            MenuAct::Undo => {
+                self.buf.undo();
+            }
+            MenuAct::Redo => {
+                self.buf.redo();
+            }
+            MenuAct::Cut => self.copy_cut(ui, true),
+            MenuAct::Copy => self.copy_cut(ui, false),
+            MenuAct::Paste => {
+                if let Some(text) = ui.clipboard_text() {
+                    self.buf.insert(&text);
+                }
+            }
+            MenuAct::SelectAll => self.buf.select_all(),
+        }
+        self.follow = true;
+    }
+
     /// Phím khi trình soạn có focus. Trả về `true` khi cần lưu (Cmd+S).
-    fn handle_keys(&mut self, ui: &mut Ui<'_>, area: &Response, cw: f32, lh: f32, _text_x: f32) -> bool {
+    fn handle_keys(&mut self, ui: &mut Ui<'_>, area: &Response, cw: f32, lh: f32) -> bool {
         let shift = ui.input().shift;
         let cmd = ui.input().command;
+        let alt = ui.input().shortcuts.iter().any(|s| s.mods.alt);
         let k = |ui: &Ui<'_>, key: Key| ui.key_pressed_on(area, key);
         let before = (self.buf.cur, self.buf.version);
         // Chữ gõ / dán / bộ gõ.
@@ -656,31 +852,36 @@ impl CodeView {
         if k(ui, Key::End) {
             if cmd { self.buf.doc_end(shift) } else { self.buf.end(shift) }
         }
+        // Phím kiểu ô nhập của macOS: Ctrl+A / Ctrl+E đầu / cuối dòng.
+        if sc(ui, "ctrl-a") || sc(ui, "ctrl-shift-a") {
+            self.buf.set_cursor(self.buf.line_start(), shift);
+        }
+        if sc(ui, "ctrl-e") || sc(ui, "ctrl-shift-e") {
+            self.buf.set_cursor(self.buf.line_end(), shift);
+        }
         if k(ui, Key::SelectAll) {
             self.buf.select_all();
         }
         if k(ui, Key::Copy) || k(ui, Key::Cut) {
-            // Không chọn gì: chép / cắt cả dòng (như bản GPUI).
-            let whole = self.buf.selection().is_none();
-            if whole {
-                self.buf.select_line(self.buf.cur.line);
-            }
-            if let Some(t) = self.buf.selected_text() {
-                ui.copy_text(t);
-            }
-            if k(ui, Key::Cut) && !ro {
-                self.buf.backspace(false);
-            } else if whole {
-                self.buf.anchor = None;
-                self.buf.cur = before.0;
-            }
+            self.copy_cut(ui, k(ui, Key::Cut));
         }
         if !ro {
+            // Cmd+⌫ / Cmd+Delete: xoá tới đầu / cuối dòng; ⌥ xoá theo từ.
             if k(ui, Key::Backspace) {
-                self.buf.backspace(ui.input().shortcuts.iter().any(|s| s.mods.alt));
+                if cmd { self.buf.delete_to(self.buf.line_start(), false) } else { self.buf.backspace(alt) }
             }
             if k(ui, Key::Delete) {
+                if cmd { self.buf.delete_to(self.buf.line_end(), true) } else { self.buf.delete_forward(alt) }
+            }
+            // Ctrl+K xoá tới cuối dòng, Ctrl+D / Ctrl+H xoá ký tự sau / trước (như ô nhập của macOS).
+            if sc(ui, "ctrl-k") {
+                self.buf.delete_to(self.buf.line_end(), true);
+            }
+            if sc(ui, "ctrl-d") {
                 self.buf.delete_forward(false);
+            }
+            if sc(ui, "ctrl-h") {
+                self.buf.backspace(false);
             }
             if k(ui, Key::Enter) {
                 self.buf.newline();
@@ -723,18 +924,6 @@ impl CodeView {
             }
             f.focus = true;
         }
-        if sc(ui, "ctrl-g") {
-            self.goto = Some(String::new());
-        }
-        if sc(ui, "mod-=") || sc(ui, "mod-shift-=") {
-            self.font_size = (self.font_size + 1.0).min(40.0);
-        }
-        if sc(ui, "mod--") {
-            self.font_size = (self.font_size - 1.0).max(9.0);
-        }
-        if sc(ui, "mod-0") {
-            self.font_size = editor_font();
-        }
         if (self.buf.cur, self.buf.version) != before {
             self.follow = true;
         }
@@ -776,14 +965,17 @@ impl CodeView {
             } else if cy + lh > self.scroll_y + r.h {
                 ui.set_scroll_offset(scroll, cy + lh - r.h);
             }
-            let cx = self.x_of(ui, cw, self.buf.cur.line, self.buf.cur.col);
-            let room = r.w - text_x - 2.0 * cw;
             if self.wrap {
                 self.scroll_x = 0.0;
-            } else if cx < self.scroll_x {
-                self.scroll_x = (cx - 4.0 * cw).max(0.0);
-            } else if cx > self.scroll_x + room {
-                self.scroll_x = cx - room;
+            } else {
+                // Không gập dòng mới cần x tính từ đầu dòng (đo cả dòng dài rất tốn).
+                let cx = self.x_in(ui, cw, self.buf.cur.line, 0, self.buf.cur.col);
+                let room = r.w - text_x - 2.0 * cw;
+                if cx < self.scroll_x {
+                    self.scroll_x = (cx - 4.0 * cw).max(0.0);
+                } else if cx > self.scroll_x + room {
+                    self.scroll_x = cx - room;
+                }
             }
         }
         self.scroll_x = self.scroll_x.max(0.0);
@@ -791,13 +983,23 @@ impl CodeView {
 
     /// Thanh tìm / thay (Cmd+F): Enter = kế tiếp, Shift+Enter = trước đó, Esc = đóng.
     fn find_bar(&mut self, ui: &mut Ui<'_>, p: &Pal) {
+        self.refresh_matches();
+        let sel = self.buf.selection();
         let Some(f) = self.find.as_mut() else { return };
-        let total = self.buf.find_all(&f.query, f.case).len();
+        let total = f.matches.len();
+        // "k / N": chỗ khớp đang chọn là chỗ thứ mấy.
+        let at = sel.and_then(|s| f.matches.iter().position(|m| *m == s));
+        let count = match (total, at) {
+            (0, _) if f.query.is_empty() => String::new(),
+            (0, _) => t!("editor.find.none").to_string(),
+            (n, Some(k)) => t!("editor.find.count", k = k + 1, n = n),
+            (n, None) => t!("editor.find.total", n = n),
+        };
         let (mut next, mut prev, mut one, mut all, mut close) = (false, false, false, false, false);
         let focus = std::mem::take(&mut f.focus);
         ui.column().w_fill().px(8).py(6).gap(4).bg(p.card.alpha(0.6)).children(|ui| {
             ui.row().w_fill().gap(4).items_center().children(|ui| {
-                let i = ui.text_input(&mut f.query).placeholder("Find").small();
+                let i = ui.text_input(&mut f.query).placeholder(t!("editor.find.placeholder")).small();
                 let i = if focus { i.autofocus() } else { i };
                 let r = i.response();
                 if focus {
@@ -806,19 +1008,19 @@ impl CodeView {
                 if r.submitted() {
                     if ui.input().shift { prev = true } else { next = true }
                 }
-                let b = ui.button("Aa").small().tooltip("Match case");
+                let b = ui.button("Aa").small().tooltip(t!("editor.find.match_case"));
                 if (if f.case { b.outline() } else { b.ghost() }).clicked() {
                     f.case = !f.case;
                 }
-                ui.text(format_args!("{total}")).text_size(XS).muted();
+                ui.text(&count).text_size(XS).muted();
                 prev |= ui.button("↑").small().ghost().clicked();
                 next |= ui.button("↓").small().ghost().clicked();
                 close = ui.button("×").small().ghost().clicked();
             });
             ui.row().w_fill().gap(4).items_center().children(|ui| {
-                ui.text_input(&mut f.replace).placeholder("Replace").small();
-                one = ui.button("Replace").small().ghost().disabled(total == 0).clicked();
-                all = ui.button("All").small().ghost().disabled(total == 0).clicked();
+                ui.text_input(&mut f.replace).placeholder(t!("editor.find.replace_placeholder")).small();
+                one = ui.button(t!("editor.find.replace")).small().ghost().disabled(total == 0 || self.read_only).clicked();
+                all = ui.button(t!("editor.find.all")).small().ghost().disabled(total == 0 || self.read_only).clicked();
             });
         });
         ui.separator();
@@ -851,24 +1053,47 @@ impl CodeView {
         let mut go = false;
         let mut close = false;
         ui.row().w_fill().px(8).py(6).gap(6).items_center().children(|ui| {
-            ui.text(format_args!("Go to line (1–{}):", self.buf.lines.len())).text_size(XS).muted();
+            ui.text(t!("editor.goto.label", n = self.buf.lines.len())).text_size(XS).muted();
             go = ui.text_input(&mut text).small().w(120).autofocus().submitted();
             close = ui.button("×").small().ghost().clicked();
         });
         ui.separator();
         if close {
+            self.want_focus = true;
             return;
         }
         if go {
             if let Ok(n) = text.trim().parse::<usize>() {
-                self.buf.set_cursor(Pos::new(n.saturating_sub(1), 0), false);
-                self.follow = true;
-                self.want_focus = true;
+                self.goto(n);
             }
+            self.want_focus = true;
             return;
         }
         self.goto = Some(text);
     }
+}
+
+/// Các mục menu chuột phải; trả về mục được chọn.
+fn edit_menu(ui: &mut Ui<'_>, read_only: bool) -> Option<MenuAct> {
+    let mut pick = None;
+    let mut item = |ui: &mut Ui<'_>, label: &str, key: &str, act: MenuAct, on: bool| {
+        let mut it = ui.menu_item(label).disabled(!on);
+        if let Some(s) = Shortcut::parse(key) {
+            it = it.shortcut(s);
+        }
+        if it.clicked() {
+            pick = Some(act);
+        }
+    };
+    item(ui, t!("actions.edit.undo"), "mod-z", MenuAct::Undo, !read_only);
+    item(ui, t!("actions.edit.redo"), "mod-shift-z", MenuAct::Redo, !read_only);
+    ui.menu_separator();
+    item(ui, t!("actions.edit.cut"), "mod-x", MenuAct::Cut, !read_only);
+    item(ui, t!("actions.edit.copy"), "mod-c", MenuAct::Copy, true);
+    item(ui, t!("actions.edit.paste"), "mod-v", MenuAct::Paste, !read_only);
+    ui.menu_separator();
+    item(ui, t!("actions.edit.select_all"), "mod-a", MenuAct::SelectAll, true);
+    pick
 }
 
 /// Ranh giới ký tự gần nhất không vượt `at` (cắt chuỗi an toàn khi vị trí lệch giữa chữ có dấu).
@@ -881,48 +1106,48 @@ fn floor_boundary(s: &str, at: usize) -> usize {
 }
 
 /// Gập một dòng vào bề rộng `max_w`: trả về các khoảng byte (đầu, cuối). Ưu tiên ngắt sau dấu cách; từ dài
-/// hơn cả hàng thì ngắt giữa từ.
+/// hơn cả hàng thì ngắt giữa từ. Cộng dồn bề rộng từng ký tự (chữ đều), ký tự không phải ASCII đo một lần rồi nhớ:
+/// đi qua dòng đúng một lần, file nén một dòng vài MB vẫn nhanh.
 fn wrap_line(ui: &Ui<'_>, font: Font, cw: f32, line: &str, max_w: f32) -> Vec<(usize, usize)> {
     if line.is_empty() {
         return vec![(0, 0)];
     }
-    let simple = line.is_ascii() && !line.contains('\t');
-    if simple && line.len() as f32 * cw <= max_w {
+    if line.len() as f32 * cw <= max_w && line.is_ascii() && !line.contains('\t') {
         return vec![(0, line.len())];
     }
-    let width = |s: &str| if s.is_ascii() && !s.contains('\t') { s.len() as f32 * cw } else { ui.font_system().measure(font, &disp(s)) };
-    if width(line) <= max_w {
-        return vec![(0, line.len())];
-    }
+    let mut widths: std::collections::HashMap<char, f32> = std::collections::HashMap::new();
+    let mut width = |c: char| match c {
+        '\t' => 4.0 * cw,
+        c if c.is_ascii() => cw,
+        c => *widths.entry(c).or_insert_with(|| ui.font_system().measure(font, c.encode_utf8(&mut [0; 4]))),
+    };
     let mut out = Vec::new();
-    let mut start = 0usize;
-    while start < line.len() {
-        // Điểm ngắt xa nhất còn vừa hàng.
-        let mut fit = start;
-        let mut space = None;
-        for (i, c) in line[start..].char_indices() {
-            let end = start + i + c.len_utf8();
-            if width(&line[start..end]) > max_w {
-                break;
-            }
-            fit = end;
-            if c == ' ' {
-                space = Some(end);
+    let (mut start, mut x) = (0usize, 0.0f32);
+    // Chỗ ngắt sau dấu cách gần nhất trong hàng: (byte, bề rộng tới đó).
+    let mut space: Option<(usize, f32)> = None;
+    for (i, c) in line.char_indices() {
+        let w = width(c);
+        while x + w > max_w && i > start {
+            match space.take().filter(|&(sp, _)| sp > start) {
+                Some((sp, xs)) => {
+                    out.push((start, sp));
+                    start = sp;
+                    x -= xs;
+                }
+                // Một ký tự còn rộng hơn hàng vẫn đứng một mình một hàng (không lặp mãi).
+                None => {
+                    out.push((start, i));
+                    start = i;
+                    x = 0.0;
+                }
             }
         }
-        if fit >= line.len() {
-            out.push((start, line.len()));
-            break;
+        x += w;
+        if c == ' ' {
+            space = Some((i + 1, x));
         }
-        let end = match space {
-            Some(sp) if sp > start => sp,
-            _ if fit > start => fit,
-            // Một ký tự còn rộng hơn hàng: vẫn lấy nó để không lặp mãi.
-            _ => start + line[start..].chars().next().map_or(1, char::len_utf8),
-        };
-        out.push((start, end));
-        start = end;
     }
+    out.push((start, line.len()));
     out
 }
 
@@ -945,7 +1170,7 @@ mod tests {
         let mut target = Offscreen::new(420.0, 300.0, 1.0).unwrap();
         let mut ctx = Context::new(Theme::dark());
         let text = "fn main() {\n    // Chú thích tiếng Việt rất dài để gập dòng: xin chào thế giới, đây là một dòng dài\n}\n";
-        let mut app = Host(CodeView::new(text, std::path::Path::new("a.rs"), None));
+        let mut app = Host(CodeView::new(text, std::path::Path::new("a.rs"), Base::None));
         ctx.frame(&mut target, &mut app);
         ctx.frame(&mut target, &mut app);
         let words = ["ế", "xin chào ", "đợi", " ", "{", "\t", "ươ", "a", "😀"];
@@ -987,7 +1212,7 @@ mod tests {
         let mut target = Offscreen::new(600.0, 300.0, 1.0).unwrap();
         let mut ctx = Context::new(Theme::dark());
         let old = "// Chú thích tiếng Việt khá dài: xin chào thế giới\nfn main() {}\n";
-        let mut app = Host(CodeView::new(old, std::path::Path::new("a.rs"), None));
+        let mut app = Host(CodeView::new(old, std::path::Path::new("a.rs"), Base::None));
         ctx.frame(&mut target, &mut app);
         ctx.frame(&mut target, &mut app);
         for new in ["// Đã đổi: ưu tiên\n", "// ố\nfn a() {}\nfn b() {}\n", ""] {
@@ -996,6 +1221,9 @@ mod tests {
             ctx.frame(&mut target, &mut app);
             assert!(app.0.rows.iter().all(|&(li, _, b)| b <= app.0.buf.lines[li].len()), "rows after reload");
         }
+        // Nạp lại là một lần sửa: Cmd+Z lấy lại bản trước.
+        app.0.buf.undo();
+        assert_eq!(app.0.buf.text(), "// ố\nfn a() {}\nfn b() {}\n");
     }
 
     /// Vòng nhập liệu thật của CPUI (không cửa sổ): gõ chữ tiếng Việt, Enter, Backspace, hoàn tác.
@@ -1003,7 +1231,7 @@ mod tests {
     fn typing_through_cpui_input() {
         let mut target = Offscreen::new(600.0, 300.0, 1.0).unwrap();
         let mut ctx = Context::new(Theme::dark());
-        let mut app = Host(CodeView::new("fn main() {}", std::path::Path::new("a.rs"), None));
+        let mut app = Host(CodeView::new("fn main() {}", std::path::Path::new("a.rs"), Base::None));
         ctx.frame(&mut target, &mut app);
         ctx.frame(&mut target, &mut app);
         // Con trỏ ở cuối dòng rồi gõ.
@@ -1021,5 +1249,46 @@ mod tests {
         ctx.input.keys.clear();
         assert_eq!(app.0.buf.lines.len(), 1);
         assert!(app.0.spans.first().is_some_and(|s| !s.is_empty()), "rust highlighting");
+        // Cmd+⌫ xoá tới đầu dòng, Ctrl+K tới cuối dòng.
+        app.0.buf.set_cursor(Pos::new(0, 3), false);
+        ctx.input.command = true;
+        ctx.input.keys = vec![Key::Backspace];
+        ctx.frame(&mut target, &mut app);
+        ctx.input.command = false;
+        ctx.input.keys.clear();
+        assert_eq!(app.0.buf.lines[0], "main() {xin chào}");
+        app.0.buf.set_cursor(Pos::new(0, 4), false);
+        ctx.input.shortcuts = vec![Shortcut::parse("ctrl-k").unwrap()];
+        ctx.frame(&mut target, &mut app);
+        ctx.input.shortcuts.clear();
+        assert_eq!(app.0.buf.lines[0], "main");
+    }
+
+    /// File nén một dòng vài MB (chữ có dấu, không ngắt được nhiều): gập dòng một lượt, không treo; tô màu tắt.
+    #[test]
+    fn huge_single_line_wraps_fast() {
+        let mut target = Offscreen::new(800.0, 400.0, 1.0).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        let line = "var a=\"xin chào thế giới\";".repeat(100_000);
+        assert!(line.len() > 2_000_000);
+        let start = Instant::now();
+        let mut app = Host(CodeView::new(&line, std::path::Path::new("app.min.js"), Base::None));
+        ctx.frame(&mut target, &mut app);
+        ctx.frame(&mut target, &mut app);
+        assert!(!app.0.highlighted(), "no highlighting for a huge line");
+        assert!(app.0.rows.len() > 10_000, "wrapped into many rows: {}", app.0.rows.len());
+        assert!(app.0.rows.windows(2).all(|w| w[0].2 == w[1].1), "rows are contiguous");
+        // Bản cũ đo lại cả đoạn đầu hàng mỗi ký tự: với chữ có dấu thì treo cả phút.
+        assert!(start.elapsed() < Duration::from_secs(20), "took {:?}", start.elapsed());
+    }
+
+    #[test]
+    fn untracked_file_marks_every_line_added() {
+        let m = compute_marks(&Base::Untracked, "a\nb\nc");
+        assert_eq!(m.lines, vec![Some(LineMarkKind::Added); 3]);
+        assert_eq!(m.runs, vec![(0, 3, LineMarkKind::Added)]);
+        let m = compute_marks(&Base::Head("a\nb\nc\n".into()), "a\nx\nc\nd\n");
+        assert_eq!(m.runs, vec![(1, 1, LineMarkKind::Modified), (3, 1, LineMarkKind::Added)]);
+        assert!(compute_marks(&Base::None, "a").runs.is_empty());
     }
 }

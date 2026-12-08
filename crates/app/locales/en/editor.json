@@ -16,5 +16,14 @@
   "editor.preview": "Preview",
   "editor.read_only": "read-only",
   "editor.compare.identical": "The two files are identical",
-  "editor.hide_tooltip": "Hide the editor (⌘⌥B); opening a file shows it again"
+  "editor.hide_tooltip": "Hide the editor (⌘⌥B); opening a file shows it again",
+  "editor.find.placeholder": "Find",
+  "editor.find.replace_placeholder": "Replace",
+  "editor.find.replace": "Replace",
+  "editor.find.all": "All",
+  "editor.find.match_case": "Match case",
+  "editor.find.count": "{k} of {n}",
+  "editor.find.total": "{n} results",
+  "editor.find.none": "No results",
+  "editor.goto.label": "Go to line (1–{n}):"
 }

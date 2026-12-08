@@ -437,15 +437,17 @@ impl RepoTab {
             return;
         }
         let rows = self.tree.rows_shared();
-        let selected = self.editor.active_path().map(Path::to_path_buf);
+        // Dòng chọn: các file đã bấm (chọn nhiều bằng ⌘ / ⇧), chưa bấm gì thì file đang mở ở trình soạn.
+        let active = self.editor.active_path().map(Path::to_path_buf);
+        let picked = self.files_sel.clone();
         let mut toggle = None;
-        let mut open = None;
+        let mut click: Option<(PathBuf, String, u8)> = None;
         let mut menu: Option<(PathBuf, bool, &'static str)> = None;
         ui.list(rows.len()).row_height(ROW_H).fill().show(|ui, i| {
             let row_d = &rows[i];
             let e = &row_d.entry;
             let mark = if e.is_dir { self.index.dir_has_changes(&e.rel).then_some('M') } else { self.index.mark_of(&e.rel) };
-            let sel = selected.as_deref() == Some(e.path.as_path());
+            let sel = if picked.is_empty() { active.as_deref() == Some(e.path.as_path()) } else { picked.contains(&e.path) };
             let r = row(ui, ("tree", &e.path), ROW_H, sel, p, |pt, _| {
                 let (w, h) = pt.size();
                 let (fg, muted) = row_colors(p, sel);
@@ -472,9 +474,12 @@ impl RepoTab {
                 if e.is_dir {
                     toggle = Some(e.path.clone());
                 } else {
-                    open = Some(e.path.clone());
+                    // 0 bấm một lần, 1 bấm đúp, 2 ⌘ / ⇧-click (chọn nhiều).
+                    let kind = if r.double_clicked() { 1 } else if ui.input().command || ui.input().shift { 2 } else { 0 };
+                    click = Some((e.path.clone(), e.rel.clone(), kind));
                 }
             }
+            let can_compare = picked.len() == 2 && picked.contains(&e.path);
             ui.context_menu(&r.r).children(|ui| {
                 let dir = if e.is_dir { e.path.clone() } else { e.path.parent().map(Path::to_path_buf).unwrap_or_default() };
                 if ui.menu_item(t!("sidebar.file_menu.new_file")).clicked() {
@@ -507,6 +512,12 @@ impl RepoTab {
                     if ui.menu_item(t!("sidebar.file_menu.blame")).clicked() {
                         menu = Some((e.path.clone(), false, "blame"));
                     }
+                    if can_compare {
+                        ui.menu_separator();
+                        if ui.menu_item(t!("sidebar.file_menu.compare")).clicked() {
+                            menu = Some((e.path.clone(), false, "compare"));
+                        }
+                    }
                 }
             });
         });
@@ -515,8 +526,8 @@ impl RepoTab {
                 self.note(t!("sidebar.error.open_folder", e = e), true);
             }
         }
-        if let Some(f) = open {
-            self.open_in_editor(&f);
+        if let Some((path, rel, kind)) = click {
+            self.tree_click(path, rel, kind);
         }
         if let Some((path, _, what)) = menu {
             self.file_menu(ui, path, what);
@@ -538,7 +549,47 @@ impl RepoTab {
             "open" => self.open_in_editor(&path),
             "history" => self.detail = Detail::file_history(&self.repo, rel),
             "blame" => self.detail = Detail::blame(&self.repo, rel),
+            "compare" => match self.files_sel.as_slice() {
+                [a, b] => {
+                    let (a, b) = (a.clone(), b.clone());
+                    self.compare_files(a, b);
+                }
+                _ => self.note(t!("commands.done.compare_none"), false),
+            },
             _ => {}
+        }
+    }
+
+    /// Bấm file ở cây file (bản GPUI `repo_view/sidebar.rs:517`): ⌘ / ⇧-click thêm / bỏ khỏi tập chọn (so sánh
+    /// hai file); bấm đúp mở hẳn; bấm một lần thì hiện diff ở cột giữa nếu cột giữa đang hiện, không thì mở tab
+    /// xem nhanh.
+    pub fn tree_click(&mut self, path: PathBuf, rel: String, kind: u8) {
+        if kind == 2 {
+            if self.files_sel.is_empty() {
+                // Bắt đầu chọn nhiều từ file đang mở.
+                self.files_sel.extend(self.editor.active_path().filter(|p| p.is_file() && *p != path).map(Path::to_path_buf));
+            }
+            match self.files_sel.iter().position(|p| *p == path) {
+                Some(i) => {
+                    self.files_sel.remove(i);
+                }
+                None => self.files_sel.push(path),
+            }
+            return;
+        }
+        self.files_sel = vec![path.clone()];
+        if kind == 1 {
+            self.open_file(&path, true);
+        } else if !self.center_visible() {
+            self.open_file(&path, false);
+        } else {
+            let e = self.status.entries.iter().find(|e| e.path == rel);
+            let side = match e {
+                Some(e) if e.kind == EntryKind::Untracked => WorkingSide::Untracked,
+                Some(e) if !e.is_unstaged() && e.is_staged() => WorkingSide::Staged,
+                _ => WorkingSide::Unstaged,
+            };
+            self.detail = Detail::working(&self.repo, rel, side);
         }
     }
 
@@ -563,13 +614,13 @@ impl RepoTab {
                 ui.scroll().w_fill().max_h(180).children(|ui| {
                     for (i, tab) in self.editor.tabs.iter().enumerate() {
                         let sel = i == self.editor.active;
-                        let name = tab.name();
-                        let rel = tab.path.strip_prefix(&root).ok().and_then(|r| r.parent()).map(|d| d.display().to_string()).unwrap_or_default();
+                        let name = tab.title();
+                        let rel = if tab.is_file() { tab.path.strip_prefix(&root).ok().and_then(|r| r.parent()).map(|d| d.display().to_string()).unwrap_or_default() } else { String::new() };
                         let dirty = tab.dirty();
-                        let r = row(ui, ("oe", &tab.path), ROW_H, sel, p, |pt, hov| {
+                        let r = row(ui, ("oe", i, &tab.path), ROW_H, sel, p, |pt, hov| {
                             let (w, h) = pt.size();
                             let (fg, muted) = row_colors(p, sel);
-                            let (ic, c) = file_icon(&name);
+                            let (ic, c) = file_icon(&tab.name());
                             icon_v(pt, ic, 8.0, h, 16.0, c);
                             text_v(pt, font(), 30.0, h, &name, fg);
                             let nx = 30.0 + pt.measure(font(), &name) + 8.0;
@@ -596,7 +647,8 @@ impl RepoTab {
             }
         }
         if let Some(i) = pick {
-            self.editor.active = i;
+            self.reveal_editor();
+            self.editor.activate(i);
         }
         if let Some(i) = close {
             self.editor.active = i;

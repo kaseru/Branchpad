@@ -79,6 +79,28 @@ impl Buffer {
         if self.crlf { self.lines.join("\r\n") } else { self.text() }
     }
 
+    /// Độ dài nội dung (byte, xuống dòng `\n`).
+    pub fn text_len(&self) -> usize {
+        self.lines.iter().map(String::len).sum::<usize>() + self.lines.len() - 1
+    }
+
+    /// Nội dung có đúng bằng `s` (xuống dòng `\n`) không, so từng dòng chứ không ghép cả file.
+    pub fn same_text(&self, s: &str) -> bool {
+        if self.text_len() != s.len() {
+            return false;
+        }
+        let mut rest = s;
+        for (i, l) in self.lines.iter().enumerate() {
+            if i > 0 {
+                let Some(r) = rest.strip_prefix('\n') else { return false };
+                rest = r;
+            }
+            let Some(r) = rest.strip_prefix(l.as_str()) else { return false };
+            rest = r;
+        }
+        rest.is_empty()
+    }
+
     // ---- Vùng chọn ----
 
     /// Vùng chọn (đầu, cuối), bỏ qua vùng rỗng.
@@ -292,6 +314,35 @@ impl Buffer {
         if b != p {
             self.remove(p, b);
         }
+    }
+
+    /// Xoá từ con trỏ tới `p` cùng dòng (Cmd+⌫ về đầu dòng, Cmd+Delete / Ctrl+K tới cuối dòng); con trỏ đã ở
+    /// đúng chỗ đó thì xoá dấu xuống dòng (nối dòng). Có vùng chọn thì xoá vùng chọn.
+    pub fn delete_to(&mut self, p: Pos, forward: bool) {
+        self.checkpoint(Kind::Delete);
+        if self.take_selection() {
+            return;
+        }
+        let cur = self.cur;
+        let (a, b) = if p != cur {
+            (p.min(cur), p.max(cur))
+        } else if forward {
+            (cur, self.right_of(cur))
+        } else {
+            (self.left_of(cur), cur)
+        };
+        if a != b {
+            self.remove(a, b);
+        }
+    }
+
+    /// Đầu / cuối dòng của con trỏ.
+    pub fn line_start(&self) -> Pos {
+        Pos::new(self.cur.line, 0)
+    }
+
+    pub fn line_end(&self) -> Pos {
+        Pos::new(self.cur.line, self.lines[self.cur.line].len())
     }
 
     /// Tab: có chọn nhiều dòng thì thụt cả khối, không thì chèn 4 dấu cách.
@@ -597,6 +648,34 @@ mod tests {
         b.insert("x");
         assert_eq!(b.text_for_disk(), "ax\r\nb\r\n");
         assert_eq!(Buffer::from_text("a\nb").text_for_disk(), "a\nb");
+    }
+
+    #[test]
+    fn same_text_compares_by_content() {
+        let mut b = Buffer::from_text("a\nbc");
+        assert!(b.same_text("a\nbc"));
+        assert!(!b.same_text("a\nbd") && !b.same_text("a\nb") && !b.same_text("ab\nc"));
+        b.set_cursor(Pos::new(1, 2), false);
+        b.insert("x");
+        assert!(!b.same_text("a\nbc"));
+        b.undo();
+        assert!(b.same_text("a\nbc"));
+    }
+
+    #[test]
+    fn delete_to_line_start_and_end() {
+        let mut b = Buffer::from_text("abc def\nxyz");
+        b.set_cursor(Pos::new(0, 4), false);
+        b.delete_to(b.line_start(), false);
+        assert_eq!(b.text(), "def\nxyz");
+        b.delete_to(b.line_end(), true);
+        assert_eq!(b.text(), "\nxyz");
+        // Đã ở cuối dòng: nối dòng sau; ở đầu dòng: nối dòng trước.
+        b.delete_to(b.line_end(), true);
+        assert_eq!(b.text(), "xyz");
+        b.set_cursor(Pos::new(0, 0), false);
+        b.delete_to(b.line_start(), false);
+        assert_eq!(b.text(), "xyz");
     }
 
     #[test]

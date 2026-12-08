@@ -158,6 +158,16 @@ impl CodeView {
         self.lang
     }
 
+    /// File được đặt tên (lưu tab "Untitled" lần đầu): tô màu theo ngôn ngữ của tên mới.
+    pub fn set_path(&mut self, path: &std::path::Path) {
+        let lang = branchpad_core::language_for(path);
+        if lang != self.lang {
+            self.lang = lang;
+            self.hl = Highlighter::new(lang);
+            self.hl_version = u64::MAX;
+        }
+    }
+
     /// Đặt lại nội dung (file đổi trên đĩa), giữ vị trí cuộn.
     pub fn reload(&mut self, text: &str) {
         let (cur, version) = (self.buf.cur, self.buf.version);

@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use cpui::{IconName, Rect, Ui};
+use cpui::{FileDialog, FileDialogOutcome, IconName, Rect, Ui};
 
 use crate::code::CodeView;
 use crate::image_view::{self, ImageView};
@@ -27,6 +27,9 @@ pub struct FileTab {
     pub image: Option<ImageView>,
     /// Tự lưu: phiên bản nội dung lần cuối thấy đổi và lúc đó.
     edited: Option<(u64, std::time::Instant)>,
+    /// File mới chưa đặt tên ("Untitled-N", như VSCode): `path` chỉ là chỗ giữ, chưa có trên đĩa;
+    /// lưu lần đầu thì hỏi nơi lưu.
+    pub untitled: bool,
 }
 
 impl FileTab {
@@ -50,6 +53,8 @@ pub struct Editor {
     closing: Option<(usize, bool)>,
     /// Cài đặt "Auto Save": lưu file 1 giây sau khi ngừng gõ.
     pub auto_save: bool,
+    /// Tab "Untitled" chờ hộp chọn nơi lưu: (tab, đóng sau khi lưu, đã mở hộp chưa).
+    save_as: Option<(usize, bool, bool)>,
 }
 
 impl Editor {
@@ -59,7 +64,7 @@ impl Editor {
 
     /// Mở file; `base` là nội dung trong git (HEAD) để đánh dấu dòng thêm / sửa / xoá.
     pub fn open(&mut self, path: &Path, base: Option<String>) {
-        if let Some(i) = self.tabs.iter().position(|t| t.path == path) {
+        if let Some(i) = self.tabs.iter().position(|t| t.path == path && !t.untitled) {
             self.active = i;
             return;
         }
@@ -78,7 +83,7 @@ impl Editor {
         if image_view::is_image(path) {
             let view = CodeView::new("", path, None);
             let image = Some(ImageView::load(path));
-            self.tabs.push(FileTab { path: path.to_path_buf(), saved_version: view.buf.version, view, conflict: false, image, edited: None });
+            self.tabs.push(FileTab { path: path.to_path_buf(), saved_version: view.buf.version, view, conflict: false, image, edited: None, untitled: false });
             self.active = self.tabs.len() - 1;
             return;
         }
@@ -88,16 +93,26 @@ impl Editor {
         }
         let text = String::from_utf8_lossy(&bytes).into_owned();
         let view = CodeView::new(&text, path, base);
-        self.tabs.push(FileTab { path: path.to_path_buf(), saved_version: view.buf.version, view, conflict: false, image: None, edited: None });
+        self.tabs.push(FileTab { path: path.to_path_buf(), saved_version: view.buf.version, view, conflict: false, image: None, edited: None, untitled: false });
         self.active = self.tabs.len() - 1;
     }
 
-    /// Lưu mọi tab chưa lưu (Cmd+Shift+S). Trả về lỗi đầu tiên.
+    /// Cmd+N / bấm đúp chỗ trống trên thanh tab: mở tab "Untitled-N" trống, chưa cần tên;
+    /// lưu lần đầu mới hỏi nơi lưu (như bản GPUI / VSCode).
+    pub fn new_untitled(&mut self, root: &Path) {
+        let n = (1..).find(|n| !self.tabs.iter().any(|t| t.untitled && t.name() == format!("Untitled-{n}"))).unwrap_or(1);
+        let path = root.join(format!("Untitled-{n}"));
+        let view = CodeView::new("", &path, None);
+        self.tabs.push(FileTab { path, saved_version: view.buf.version, view, conflict: false, image: None, edited: None, untitled: true });
+        self.active = self.tabs.len() - 1;
+    }
+
+    /// Lưu mọi tab chưa lưu (Cmd+Shift+S), trừ tab chưa đặt tên. Trả về lỗi đầu tiên.
     pub fn save_all(&mut self) -> Result<(), String> {
         let keep = self.active;
         let mut first = Ok(());
         for i in 0..self.tabs.len() {
-            if self.tabs[i].dirty() {
+            if self.tabs[i].dirty() && !self.tabs[i].untitled {
                 self.active = i;
                 if let Err(e) = self.save_active() {
                     first = first.and(Err(e));
@@ -140,7 +155,7 @@ impl Editor {
         let mut waiting = false;
         for i in 0..self.tabs.len() {
             let tab = &mut self.tabs[i];
-            if !tab.dirty() || tab.conflict || tab.image.is_some() {
+            if !tab.dirty() || tab.conflict || tab.image.is_some() || tab.untitled {
                 tab.edited = None;
                 continue;
             }
@@ -167,6 +182,11 @@ impl Editor {
         if tab.image.is_some() {
             return Ok(());
         }
+        if tab.untitled {
+            // Chưa có tên: hỏi nơi lưu (hộp lưu file của hệ thống), lưu xong mới ghi.
+            self.save_as.get_or_insert((i, false, false));
+            return Ok(());
+        }
         std::fs::write(&tab.path, tab.view.buf.text_for_disk()).map_err(|e| t!("editor.error.save_failed", name = tab.name(), error = e))?;
         tab.saved_version = tab.view.buf.version;
         Ok(())
@@ -181,9 +201,39 @@ impl Editor {
         }
     }
 
+    /// Hộp chọn nơi lưu đã chọn xong `path`: ghi file, đổi tab "Untitled" thành file thật (tên, tô màu).
+    fn finish_save_as(&mut self, i: usize, path: &Path, close_after: bool) -> Result<(), String> {
+        let Some(tab) = self.tabs.get_mut(i).filter(|t| t.untitled) else { return Ok(()) };
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        path.parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(path, tab.view.buf.text_for_disk()))
+            .map_err(|e| t!("editor.error.save_failed", name = name, error = e))?;
+        tab.path = path.to_path_buf();
+        tab.untitled = false;
+        tab.view.set_path(path);
+        tab.saved_version = tab.view.buf.version;
+        let mut i = i;
+        // File này có thể đang mở ở tab khác (lưu đè file có sẵn): bỏ tab cũ, giữ tab vừa lưu.
+        if let Some(j) = (0..self.tabs.len()).find(|&j| j != i && self.tabs[j].path == path && !self.tabs[j].untitled) {
+            self.close(j);
+            i -= usize::from(j < i);
+        }
+        if close_after {
+            self.close(i);
+        }
+        Ok(())
+    }
+
     fn close(&mut self, i: usize) {
         if i < self.tabs.len() {
             self.tabs.remove(i);
+            // Hộp lưu đang chờ trỏ theo số thứ tự tab: dời theo.
+            self.save_as = match self.save_as {
+                Some((j, ..)) if j == i => None,
+                Some((j, c, o)) if j > i => Some((j - 1, c, o)),
+                x => x,
+            };
             if self.active >= self.tabs.len() || self.active > i {
                 self.active = self.active.saturating_sub(1);
             }
@@ -194,7 +244,7 @@ impl Editor {
     /// Trả về tên các file đổi trên đĩa trong lúc còn sửa chưa lưu (không tải lại, hiện dải hỏi).
     pub fn reload_changed(&mut self, paths: &[PathBuf]) -> Vec<String> {
         let mut conflicts = Vec::new();
-        for tab in self.tabs.iter_mut().filter(|t| paths.contains(&t.path)) {
+        for tab in self.tabs.iter_mut().filter(|t| !t.untitled && paths.contains(&t.path)) {
             if tab.image.is_some() {
                 tab.image = Some(ImageView::load(&tab.path));
                 continue;
@@ -222,6 +272,7 @@ impl RepoTab {
         let p = style::pal(ui);
         let agent_on = self.show_agent_flag();
         let (ai_busy, ai_wait) = (self.ai_running(), self.ai_waiting());
+        let root = self.repo.workdir().to_path_buf();
         let ed = &mut self.editor;
         if ed.auto_save_tick() {
             ui.request_repaint_after(std::time::Duration::from_millis(250));
@@ -231,6 +282,7 @@ impl RepoTab {
         }
         let mut select = None;
         let mut close = None;
+        let mut new_file = false;
         // Thanh tab (bản GPUI `editor.rs:1211`): cao 32, nền thanh tab, mỗi tab viền phải, tab chọn nổi nền.
         ui.row().w_fill().h(32).items_center().bg(p.tab_bar).children(|ui| {
             ui.scroll().flex_row().w_fill().h(32).children(|ui| {
@@ -266,6 +318,10 @@ impl RepoTab {
                         close = Some(i);
                     }
                 }
+                // Bấm đúp chỗ trống trên thanh tab: file mới (như bản GPUI / VSCode).
+                if ui.canvas(cpui::Sizing::FILL, 32).paint(|_| {}).double_clicked() {
+                    new_file = true;
+                }
             });
             ui.row().h(32).px(4).gap(2).items_center().children(|ui| {
                 // AI đang chạy: vòng xoay động cạnh nút (bản GPUI hiện vòng xoay trên thanh tab trình soạn).
@@ -281,6 +337,9 @@ impl RepoTab {
         ui.separator();
         if let Some(i) = select {
             ed.active = i;
+        }
+        if new_file {
+            ed.new_untitled(&root);
         }
         if let Some(i) = close {
             ed.active = i;
@@ -386,14 +445,66 @@ impl RepoTab {
                     ed.closing = None;
                     ui.close_dialog("close-file");
                     ed.active = i;
-                    match ed.save_active() {
-                        Ok(()) => ed.close(i),
-                        Err(e) => self.message = Some((e, crate::repo::MsgKind::Error)),
+                    if ed.tabs.get(i).is_some_and(|t| t.untitled) {
+                        // Chưa có tên: hỏi nơi lưu, lưu xong mới đóng.
+                        ed.save_as = Some((i, true, false));
+                    } else {
+                        match ed.save_active() {
+                            Ok(()) => ed.close(i),
+                            Err(e) => self.message = Some((e, crate::repo::MsgKind::Error)),
+                        }
                     }
                 }
                 None if opened && !ui.is_dialog_open("close-file") => ed.closing = None,
                 None => {}
             }
         }
+        // Lưu tab "Untitled": hộp lưu file của hệ thống, mở ở thư mục repo với tên sẵn "Untitled-N".
+        if let Some((i, close_after, shown)) = ed.save_as {
+            if !shown {
+                let name = ed.tabs.get(i).map(FileTab::name).unwrap_or_default();
+                ui.show_file_dialog("save-as", FileDialog::save_file().directory(&root).file_name(name));
+                ed.save_as = Some((i, close_after, true));
+            }
+            match ui.file_dialog_outcome("save-as") {
+                Some(FileDialogOutcome::Chosen([path, ..])) => {
+                    let path = path.clone();
+                    ed.save_as = None;
+                    if let Err(e) = ed.finish_save_as(i, &path, close_after) {
+                        self.message = Some((e, crate::repo::MsgKind::Error));
+                    }
+                }
+                Some(_) => ed.save_as = None,
+                None => {}
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn untitled_tab_is_named_on_first_save() {
+        let dir = std::env::temp_dir().join(format!("bp-untitled-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut ed = Editor::with_auto_save(true);
+        ed.new_untitled(&dir);
+        ed.new_untitled(&dir);
+        assert_eq!(ed.tabs[1].name(), "Untitled-2");
+        assert!(!dir.join("Untitled-2").exists(), "not on disk yet");
+        ed.tabs[1].view.buf.insert("fn main() {}");
+        // Cmd+S trên tab chưa đặt tên: không ghi, chờ hộp chọn nơi lưu.
+        ed.save_active().unwrap();
+        assert_eq!(ed.save_as, Some((1, false, false)));
+        assert!(ed.save_all().is_ok() && !dir.join("Untitled-2").exists());
+        let path = dir.join("src/main.rs");
+        ed.save_as = None;
+        ed.finish_save_as(1, &path, false).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "fn main() {}");
+        let tab = &ed.tabs[1];
+        assert!(!tab.untitled && !tab.dirty() && tab.view.language() == "rust");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -482,7 +482,9 @@ impl RepoTab {
             self.editor.close_active();
         }
         if ui.action(Command::NewFile) {
-            self.prompt = Some((Prompt::NewFile { dir: self.repo.workdir().to_path_buf() }, String::new(), false));
+            // Như bản GPUI: mở tab "Untitled-N" trống, tên chỉ hỏi khi lưu.
+            self.editor.new_untitled(self.repo.workdir());
+            self.show_editor = true;
         }
     }
 
@@ -894,8 +896,9 @@ impl RepoTab {
     pub fn saved_state(&self) -> branchpad_core::settings::RepoState {
         let (agent_sessions, agent_active) = self.chat.open_session_ids();
         branchpad_core::settings::RepoState {
-            open_files: self.editor.tabs.iter().map(|t| t.path.clone()).collect(),
-            active_file: self.editor.active_path().map(Path::to_path_buf),
+            // Tab "Untitled" chưa có trên đĩa: không mở lại.
+            open_files: self.editor.tabs.iter().filter(|t| !t.untitled).map(|t| t.path.clone()).collect(),
+            active_file: self.editor.tabs.get(self.editor.active).filter(|t| !t.untitled).map(|t| t.path.clone()),
             show_agent: self.show_agent,
             hide_editor: !self.show_editor,
             sidebar: match self.side {

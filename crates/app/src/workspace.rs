@@ -676,6 +676,52 @@ mod tests {
         branchpad_chat::snapshot::render_with(&mut app, 1200.0, 760.0, Theme::dark(), std::path::Path::new(&out), |h| !h.1).unwrap();
     }
 
+    /// Cmd+N mở tab "Untitled-N" trống; bấm đúp chỗ trống trên thanh tab cũng vậy (như bản GPUI).
+    /// Ảnh để soát: `BP_UNTITLED_SNAP=/tmp/u.png cargo test -p branchpad untitled_tabs`.
+    #[test]
+    fn untitled_tabs() {
+        let dir = std::env::temp_dir().join(format!("bp-untitled-ui-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.rs"), "fn main() {}\n").unwrap();
+        let mut app = Workspace::new(Settings::default(), vec![dir.clone()]);
+        let mut target = Offscreen::new(1440.0, 900.0, 1.0).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        ctx.frame(&mut target, &mut app);
+        app.tabs[0].open_in_editor(&dir.join("a.rs"));
+        app.tabs[0].editor.new_untitled(&dir);
+        for _ in 0..3 {
+            ctx.frame(&mut target, &mut app);
+        }
+        // Chỉ xét tab "Untitled": test khác chạy song song có thể bật BRANCHPAD_DEMO (mở sẵn file).
+        let untitled = |app: &Workspace| -> Vec<String> { app.tabs[0].editor.tabs.iter().filter(|t| t.untitled).map(|t| t.name()).collect() };
+        assert_eq!(untitled(&app), ["Untitled-1"]);
+        // Bấm đúp ở chỗ trống bên phải các tab (trong khung trình soạn, ngay dưới thanh tab repo).
+        let ed = &app.tabs[0].editor;
+        let r = ed.tabs[ed.active].view.view_rect;
+        let at = (r.x + r.w - 300.0, r.y - 20.0);
+        for _ in 0..2 {
+            ctx.input.pointer = Some(at);
+            ctx.input.pressed = true;
+            ctx.input.down = true;
+            ctx.frame(&mut target, &mut app);
+            ctx.input.pressed = false;
+            ctx.input.down = false;
+            ctx.input.released = true;
+            ctx.frame(&mut target, &mut app);
+            ctx.input.released = false;
+        }
+        ctx.frame(&mut target, &mut app);
+        assert_eq!(untitled(&app), ["Untitled-1", "Untitled-2"], "double-click on the empty tab bar");
+        assert!(!dir.join("Untitled-1").exists());
+        assert!(app.tabs[0].saved_state().open_files.iter().all(|p| !p.ends_with("Untitled-1") && !p.ends_with("Untitled-2")));
+        if let Ok(out) = std::env::var("BP_UNTITLED_SNAP") {
+            let snap = target.snapshot();
+            branchpad_chat::snapshot::write_png(std::path::Path::new(&out), snap.width, snap.height, &snap.pixels).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Thư mục không có git vẫn mở được: chỉ Files / Search, không cột lịch sử; tìm chữ và Cmd+P vẫn chạy.
     /// Ảnh để soát: `BP_FOLDER_SNAP=/tmp/f.png cargo test -p branchpad plain_folder_opens`.
     #[test]

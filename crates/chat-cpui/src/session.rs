@@ -291,6 +291,63 @@ pub fn split_images(text: &str) -> (String, Vec<PathBuf>) {
     (text[..at].trim_end().to_string(), images)
 }
 
+/// Ghép thẻ trích dẫn vào đầu tin nhắn (định dạng bản GPUI): mỗi đoạn là một khối `> [nguồn]` + các dòng
+/// `> ...`, cách nhau dòng trống.
+pub fn join_quotes(header: &str, quotes: &[String], text: &str) -> String {
+    let mut out = String::new();
+    for q in quotes {
+        out.push_str(&format!("> [{header}]\n"));
+        for line in q.lines() {
+            out.push_str(&format!("> {line}\n"));
+        }
+        out.push('\n');
+    }
+    out.push_str(text);
+    out.trim_end().to_string()
+}
+
+/// Tách các khối trích dẫn ở đầu tin nhắn: (danh sách (nguồn, nội dung), phần còn lại).
+/// Dòng đầu khối dạng `> [..]` là nguồn; khối không có dòng nguồn vẫn được nhận.
+pub fn split_quotes(text: &str) -> (Vec<(Option<String>, String)>, String) {
+    let mut quotes: Vec<(Option<String>, String)> = Vec::new();
+    let mut lines = text.lines().peekable();
+    let mut in_block = false;
+    while let Some(line) = lines.peek() {
+        if let Some(q) = line.strip_prefix('>') {
+            let q = q.strip_prefix(' ').unwrap_or(q);
+            let header = q.strip_prefix('[').and_then(|h| h.strip_suffix(']')).filter(|h| !h.contains("]("));
+            match (header, in_block) {
+                (Some(h), _) => quotes.push((Some(h.to_string()), String::new())),
+                (None, false) => quotes.push((None, q.to_string())),
+                (None, true) => {
+                    if let Some(last) = quotes.last_mut() {
+                        if !last.1.is_empty() {
+                            last.1.push('\n');
+                        }
+                        last.1.push_str(q);
+                    }
+                }
+            }
+            in_block = true;
+        } else if line.trim().is_empty() && (in_block || !quotes.is_empty()) {
+            in_block = false;
+        } else {
+            break;
+        }
+        lines.next();
+    }
+    let rest: Vec<&str> = lines.collect();
+    (quotes, rest.join("\n"))
+}
+
+/// Chữ dài quá `max` ký tự thì cắt, thêm "…" (thẻ trích dẫn trên ô soạn).
+pub fn short(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((at, _)) => format!("{}…", text[..at].trim_end()),
+        None => text.to_string(),
+    }
+}
+
 fn new_record_id(id: u64) -> String {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -500,5 +557,23 @@ mod tests {
         let back = Session::from_record(9, s.to_record());
         assert_eq!(back.cli, CliKind::Codex);
         assert_eq!(back.items.len(), 2);
+    }
+
+    #[test]
+    fn quotes_round_trip() {
+        let msg = join_quotes("From Claude", &["line one\nline two".to_string(), "other".to_string()], "my question");
+        let (quotes, rest) = split_quotes(&msg);
+        assert_eq!(quotes.len(), 2);
+        assert_eq!(quotes[0], (Some("From Claude".into()), "line one\nline two".into()));
+        assert_eq!(quotes[1].1, "other");
+        assert_eq!(rest, "my question");
+        let (none, rest) = split_quotes("plain text\n> not a leading quote");
+        assert!(none.is_empty());
+        assert_eq!(rest, "plain text\n> not a leading quote");
+        let (q, rest) = split_quotes("> old style quote\n\nreply");
+        assert_eq!(q, vec![(None, "old style quote".to_string())]);
+        assert_eq!(rest, "reply");
+        assert_eq!(short("abcdef", 3), "abc…");
+        assert_eq!(short("abc", 3), "abc");
     }
 }

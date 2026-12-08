@@ -128,6 +128,8 @@ pub enum Act {
     Toggle(usize),
     Answer(usize, PermState, bool),
     Starter(&'static str),
+    /// Trích dẫn (chuột phải lên câu trả lời): đoạn đang bôi đen, không thì cả tin nhắn.
+    Quote(String),
 }
 
 impl ChatApp {
@@ -358,6 +360,7 @@ impl ChatApp {
                     });
                     for (q, msg) in queued.iter().enumerate() {
                         let (text, imgs) = session::split_images(msg);
+                        let text = session::split_quotes(&text).1;
                         let text = text.trim();
                         ui.key(("queued", q), |ui| {
                             ui.separator();
@@ -438,6 +441,22 @@ impl ChatApp {
                 self.images.remove(k);
                 self.thumbs.retain(&self.images);
             }
+            // Đoạn trích dẫn chờ gửi: thẻ có vạch màu bên trái, nút ✕ bỏ.
+            let header = t!("agent.quote.header", cli = kind.label());
+            let mut unquote = None;
+            for (k, q) in self.quotes.iter().enumerate() {
+                ui.key(("quote", k), |ui| {
+                    ui.row().w_fill().gap(4).items_start().children(|ui| {
+                        ui.column().w_fill().children(|ui| quote_card(ui, Some(&header), &session::short(q, 280), &c));
+                        if ui.button("").icon(IconName::Close).small().ghost().tooltip(t!("agent.quote.remove")).clicked() {
+                            unquote = Some(k);
+                        }
+                    });
+                });
+            }
+            if let Some(k) = unquote {
+                self.quotes.remove(k);
+            }
             if let Some(e) = &self.image_error {
                 ui.text(e).text_size(XS).text_color(c.danger);
             }
@@ -454,6 +473,9 @@ impl ChatApp {
                         let r = ui.with_theme(field_theme, |ui| {
                             ui.textarea(&mut self.input).multiline(3).placeholder(t!("agent.input.placeholder")).autofocus().response()
                         });
+                        if std::mem::take(&mut self.focus_composer) {
+                            ui.focus(&r);
+                        }
                         self.composer_focused = r.focused();
                         // Cmd+V khi clipboard có ảnh (ảnh chụp màn hình…): đính kèm.
                         if r.pasted() {
@@ -471,7 +493,7 @@ impl ChatApp {
                     // Sau Dừng còn tin chờ: Gửi với ô trống gửi tin chờ kế tiếp (bản GPUI). Chưa dò xong / thiếu CLI thì khoá.
                     let paused = !running && !self.sessions[i].queued.is_empty();
                     let missing = self.detect.is_some() || self.binary(kind).is_none();
-                    let empty = (self.input.trim().is_empty() && self.images.is_empty() && !paused) || missing;
+                    let empty = (self.input.trim().is_empty() && self.images.is_empty() && self.quotes.is_empty() && !paused) || missing;
                     let buttons = |ui: &mut Ui<'_>, send: &mut bool, stop: &mut bool| {
                         if running {
                             *stop = ui.button(t!("agent.button.stop")).small().danger().clicked();
@@ -542,10 +564,15 @@ impl ChatApp {
         }
         if send {
             let i = self.active;
-            if !self.input.trim().is_empty() || !self.images.is_empty() {
-                let text = std::mem::take(&mut self.input).trim().to_string();
+            if !self.input.trim().is_empty() || !self.images.is_empty() || !self.quotes.is_empty() {
+                let mut text = std::mem::take(&mut self.input).trim().to_string();
                 let images = std::mem::take(&mut self.images);
                 self.image_error = None;
+                // Đoạn trích dẫn ghép vào đầu tin dạng khối `>` (đọc lại bằng `split_quotes`).
+                if !self.quotes.is_empty() {
+                    let header = t!("agent.quote.header", cli = self.sessions[i].cli.label());
+                    text = session::join_quotes(&header, &std::mem::take(&mut self.quotes), &text);
+                }
                 // Ảnh ghi ở cuối tin (định dạng bản GPUI); đang chạy thì cả tin + ảnh vào hàng chờ.
                 let prompt = if images.is_empty() { text } else { session::join_images(&text, &images) };
                 self.show_history = false;
@@ -630,8 +657,15 @@ pub fn row(ui: &mut Ui<'_>, s: &Session, start: usize, end: usize, running: bool
     match it {
         Item::User(text) => {
             let (text, images) = crate::session::split_images(text);
+            let (quotes, text) = crate::session::split_quotes(&text);
             ui.row().w_fill().justify_end().children(|ui| {
-                ui.column().max_w((width * 0.85).max(120.0)).px(14).py(10).gap(6).rounded(12).bg(c.primary.alpha(0.12)).border(1, c.primary.alpha(0.25)).children(|ui| {
+                // Có trích dẫn: bong bóng rộng hết cỡ cho thẻ trích dẫn khỏi bị bóp theo dòng chữ ngắn.
+                let max = (width * 0.85).max(120.0);
+                let bubble = if quotes.is_empty() { ui.column().max_w(max) } else { ui.column().w(max) };
+                bubble.px(14).py(10).gap(6).rounded(12).bg(c.primary.alpha(0.12)).border(1, c.primary.alpha(0.25)).children(|ui| {
+                    for (h, body) in &quotes {
+                        quote_card(ui, h.as_deref(), body, c);
+                    }
                     if !text.is_empty() {
                         ui.text(&text).text_size(SM).selectable();
                     }
@@ -652,7 +686,13 @@ pub fn row(ui: &mut Ui<'_>, s: &Session, start: usize, end: usize, running: bool
         Item::Text(text) => {
             ui.row().w_fill().gap(8).items_start().children(|ui| {
                 avatar(ui, s.cli, 22.0, c);
-                ui.column().w_fill().pt(2).children(|ui| crate::markdown::show(ui, text));
+                let (_, r) = ui.column().w_fill().pt(2).children_with_response(|ui| crate::markdown::show(ui, text));
+                // Chuột phải lên câu trả lời: trích đoạn đang bôi đen (không chọn gì thì cả tin) vào ô soạn (bản GPUI).
+                let input = ui.input();
+                if input.secondary && input.pointer.is_some_and(|(x, y)| r.rect().contains(x, y)) {
+                    let quote = ui.selected_text().map(str::trim).filter(|t| !t.is_empty()).unwrap_or(text.trim()).to_string();
+                    acts.push(Act::Quote(quote));
+                }
             });
         }
         Item::File(rel) => {
@@ -734,6 +774,22 @@ pub fn row(ui: &mut Ui<'_>, s: &Session, start: usize, end: usize, running: bool
         }
         Item::Thinking(_) | Item::Tool { .. } => {}
     }
+}
+
+/// Thẻ trích dẫn (bản GPUI): vạch màu bên trái, dòng nguồn nhỏ "❝ …", đoạn trích chữ mờ.
+fn quote_card(ui: &mut Ui<'_>, header: Option<&str>, body: &str, c: &Chrome) {
+    ui.row().w_fill().rounded_md().bg(c.bg.alpha(0.6)).border(1, c.border).overflow_hidden().children(|ui| {
+        ui.column().w(3).self_stretch().bg(c.primary).children(|_| {});
+        ui.column().w_fill().px(8).py(6).gap(2).children(|ui| {
+            if let Some(h) = header {
+                ui.row().gap(4).items_center().children(|ui| {
+                    ui.text("❝").text_size(XS).text_color(c.primary);
+                    ui.text(h).text_size(XS).font_medium().text_color(c.primary).truncate().w_fill();
+                });
+            }
+            ui.text(body).text_size(SM).text_color(c.muted).selectable();
+        });
+    });
 }
 
 /// Khối cảnh báo / lỗi: thụt 30, nền nhạt cùng màu, vòng tròn dấu X.
@@ -849,6 +905,7 @@ pub fn apply(s: &mut Session, acts: Vec<Act>) -> Option<&'static str> {
                 }
             }
             Act::Starter(t) => starter = Some(t),
+            Act::Quote(_) => {}
             Act::Answer(idx, decision, always) => {
                 if let Some(Item::Permission { id, tool, input, state, .. }) = s.items.get_mut(idx) {
                     let allow = decision == PermState::Allowed;

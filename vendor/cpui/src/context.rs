@@ -409,6 +409,8 @@ pub struct Context {
     pub(crate) selectables: Vec<(Id, u32)>,
     /// Selection in a label, in byte positions.
     pub(crate) text_selection: Option<(Id, Cursor)>,
+    /// [Branchpad] Chữ đang bôi đen trong nhãn chọn được (`Ui::selected_text`).
+    pub(crate) selected_text: Option<String>,
     pub(crate) editables: Vec<Id>,
     /// Touch selection handles and edit menu.
     pub(crate) touch: touch::TouchSelection,
@@ -682,6 +684,7 @@ impl Context {
             node_widgets: Vec::new(),
             selectables: Vec::new(),
             text_selection: None,
+            selected_text: None,
             editables: Vec::new(),
             touch: touch::TouchSelection::default(),
             menu_items: Vec::new(),

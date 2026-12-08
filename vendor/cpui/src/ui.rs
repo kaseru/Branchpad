@@ -627,6 +627,12 @@ impl<'a> Ui<'a> {
         self.ctx.reveal = Some(response.id);
     }
 
+    /// [Branchpad] Chữ đang bôi đen trong một nhãn `selectable` (kéo chọn / bấm đúp / bấm ba lần), nếu có.
+    /// Panel AI dùng để trích dẫn đoạn đã chọn trong câu trả lời.
+    pub fn selected_text(&self) -> Option<&str> {
+        self.ctx.selected_text.as_deref()
+    }
+
     /// A modal's scrim keeps the keyboard in the dialog as well as the pointer.
     pub(crate) fn keyboard_in_scope(&self) -> bool {
         self.in_modal || !(self.ctx.modal.is_some() || self.ctx.modal_before)

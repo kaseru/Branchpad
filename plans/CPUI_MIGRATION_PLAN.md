@@ -184,7 +184,7 @@ crate app GPUI, `vendor/gpui`, `vendor/gpui-component`, bản thử `crates/chat
     khi bấm một lần; kéo đổi thứ tự tab repo / tab file; mở thư mục chứa nhiều repo; kéo thả từ Finder; nhánh
     gom thư mục theo "/"; bấm nhánh / tag nhảy tới commit; menu đầy đủ của nhánh trên commit; Stage hunk cho file
     mới; Cmd+P nhận đường dẫn / `:dòng`; tìm trong thư mục chờ gõ xong + thu gọn kết quả; panel AI: "View diff" trên
-    thẻ file, màn thiếu CLI, đính kèm ảnh, trích dẫn, hạn mức gói, nút mở worktree, danh sách lịch sử có xoá / giờ,
+    thẻ file, màn thiếu CLI, đính kèm ảnh, hạn mức gói, nút mở worktree, danh sách lịch sử có xoá / giờ,
     danh sách model của agy.
   - Thấp: các chi tiết hiển thị còn lại trong báo cáo rà soát (nhãn, trạng thái trống, tooltip, spinner trên nút).
 - GĐ8 (07/12/2026, làm trước GĐ7 theo yêu cầu): bỏ hẳn bản GPUI. Xoá crate app GPUI, `vendor/gpui`,
@@ -194,5 +194,5 @@ crate app GPUI, `vendor/gpui`, `vendor/gpui-component`, bản thử `crates/chat
   lưu ở `settings-cpui.json` (chưa có thì đọc `settings.json` cũ). Code GPUI cũ xem lại ở commit `8c894e2` trở về trước.
 - Sau GĐ8 (08/12/2026): xem ảnh PNG / JPEG / WebP / GIF / SVG trong trình soạn; màn Cài đặt (⌘, / nút bánh răng):
   theme, cỡ chữ giao diện, cỡ chữ code, tự lưu, giới hạn 60 khung hình / giây, AI (CLI mặc định, đường dẫn / model,
-  token Claude trong Keychain, cho chạy shell), áp ngay không cần mở lại app. Chưa có: chọn font chữ đều, mật độ dòng.
+  token Claude trong Keychain, cho chạy shell), áp ngay không cần mở lại app. Chưa có: chọn font chữ đều, mật độ dòng. Trích dẫn câu trả lời AI (chuột phải, như bản GPUI).
 - Chưa làm: GĐ7.

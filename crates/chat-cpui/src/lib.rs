@@ -69,6 +69,10 @@ pub struct ChatApp {
     pub images: Vec<PathBuf>,
     /// Lỗi đính kèm ảnh (file không phải ảnh, không lưu được ảnh dán).
     pub image_error: Option<String>,
+    /// Đoạn trích dẫn chờ gửi kèm tin nhắn kế tiếp (chuột phải lên câu trả lời của AI), hiện thành thẻ trên ô soạn.
+    pub quotes: Vec<String>,
+    /// Vừa trích dẫn: đưa con trỏ vào ô soạn ở khung tới.
+    pub focus_composer: bool,
     /// Ảnh thu nhỏ của các ảnh đính kèm (giải mã một lần).
     pub thumbs: thumb::Thumbs,
 }
@@ -124,6 +128,8 @@ impl ChatApp {
             images: Vec::new(),
             image_error: None,
             thumbs: thumb::Thumbs::default(),
+            quotes: Vec::new(),
+            focus_composer: false,
             bench: None,
             bench_scroll: 0.0,
         }
@@ -259,7 +265,8 @@ impl ChatApp {
         let waker = waker.or_else(|| self.waker.clone());
         let s = &mut self.sessions[i];
         if s.title.is_empty() {
-            let shown = session::split_images(&prompt).0;
+            // Tên phiên lấy dòng đầu phần chữ tự gõ (bỏ khối trích dẫn ở đầu và ảnh ở cuối).
+            let shown = session::split_quotes(&session::split_images(&prompt).0).1;
             let first = shown.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or(t!("agent.images.title"));
             s.title = first.chars().take(40).collect();
         }
@@ -599,7 +606,14 @@ impl ChatApp {
                 ui.set_scroll_offset(&area, total * frac);
             }
         }
+        let quoted: Vec<String> = acts.iter().filter_map(|a| if let view::Act::Quote(q) = a { Some(q.clone()) } else { None }).collect();
         view::apply(s, acts);
+        for q in quoted {
+            if !self.quotes.contains(&q) {
+                self.quotes.push(q);
+            }
+            self.focus_composer = true;
+        }
     }
 
 }
@@ -692,6 +706,83 @@ mod tests {
         let out = std::env::var("BP_QUEUE_SNAP").map(PathBuf::from).unwrap_or_else(|_| dir.join("q.png"));
         snapshot::render(&mut app, 460.0, 520.0, true, &out, |_| false).unwrap();
         assert_eq!(app.sessions[0].queued.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Chuột phải lên câu trả lời của AI: trích cả tin (không bôi đen), hoặc đúng chữ đang chọn (bấm đúp một
+    /// từ); thẻ trích dẫn hiện trên ô soạn và ghép vào tin gửi đi. Ảnh `BP_QUOTE_SNAP` để xem bằng mắt.
+    #[test]
+    fn right_click_quotes_a_reply() {
+        let dir = std::env::temp_dir().join(format!("bp-quote-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = Host(ChatApp::with_settings(dir.clone(), Settings::default()));
+        let reply = "Đổi tên hàm load_config thành read_settings";
+        app.0.sessions[0].items.push(Item::User("đổi tên giúp".into()));
+        app.0.sessions[0].items.push(Item::Text(reply.into()));
+        let mut target = Offscreen::new(460.0, 600.0, 1.0).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        let start = std::time::Instant::now();
+        let ms = std::cell::Cell::new(0u64);
+        let frame = |ctx: &mut Context, app: &mut Host, target: &mut Offscreen| {
+            ms.set(ms.get() + 16);
+            ctx.input.time = Some(start + std::time::Duration::from_millis(ms.get()));
+            ctx.frame(target, app);
+        };
+        for _ in 0..4 {
+            frame(&mut ctx, &mut app, &mut target);
+        }
+        // Tìm chỗ có câu trả lời: chuột phải dò từ trên xuống.
+        let mut at = None;
+        for y in (40..500).step_by(6) {
+            ctx.input.pointer = Some((120.0, y as f32));
+            ctx.input.secondary = true;
+            frame(&mut ctx, &mut app, &mut target);
+            ctx.input.secondary = false;
+            frame(&mut ctx, &mut app, &mut target);
+            if !app.0.quotes.is_empty() {
+                at = Some((120.0, y as f32));
+                break;
+            }
+        }
+        let at = at.expect("right-click on the reply quotes it");
+        assert_eq!(app.0.quotes, vec![reply.to_string()], "nothing selected: the whole reply");
+        app.0.quotes.clear();
+        // Bấm đúp chọn một từ rồi chuột phải: chỉ trích từ đó (dò ngang tới chỗ trúng chữ, không trúng khoảng trắng).
+        for x in (60..300).step_by(9) {
+            ms.set(ms.get() + 1000);
+            for _ in 0..2 {
+                ctx.input.pointer = Some((x as f32, at.1));
+                ctx.input.pressed = true;
+                ctx.input.down = true;
+                frame(&mut ctx, &mut app, &mut target);
+                ctx.input.pressed = false;
+                ctx.input.down = false;
+                ctx.input.released = true;
+                frame(&mut ctx, &mut app, &mut target);
+                ctx.input.released = false;
+            }
+            frame(&mut ctx, &mut app, &mut target);
+            ctx.input.secondary = true;
+            frame(&mut ctx, &mut app, &mut target);
+            ctx.input.secondary = false;
+            frame(&mut ctx, &mut app, &mut target);
+            if app.0.quotes.first().is_some_and(|q| q != reply) {
+                break;
+            }
+            app.0.quotes.clear();
+        }
+        assert_eq!(app.0.quotes.len(), 1);
+        let word = app.0.quotes[0].clone();
+        assert!(!word.contains(' ') && reply.contains(&word), "one word quoted: {word:?}");
+        if let Ok(out) = std::env::var("BP_QUOTE_SNAP") {
+            app.0.input = "đổi luôn chỗ gọi".into();
+            let sent = session::join_quotes("Quoted from Claude Code's reply", &[reply.to_string()], "cả chỗ gọi nữa nhé");
+            app.0.sessions[0].items.push(Item::User(sent));
+            snapshot::render(&mut app.0, 460.0, 600.0, true, std::path::Path::new(&out), |_| false).unwrap();
+        }
+        let msg = session::join_quotes("Quoted from Claude Code's reply", &app.0.quotes, "đổi luôn chỗ gọi");
+        let (quotes, rest) = session::split_quotes(&msg);
+        assert_eq!((quotes[0].1.as_str(), rest.as_str()), (word.as_str(), "đổi luôn chỗ gọi"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

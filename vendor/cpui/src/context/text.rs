@@ -346,6 +346,7 @@ impl Context {
 
     /// Updates label selection and handles copy.
     pub(super) fn select_text(&mut self, renderer: &Renderer) {
+        self.selected_text = None;
         let node_of = |list: &[(Id, u32)], id| list.iter().find(|(i, _)| *i == id).map(|&(_, n)| n);
         let hit = (self.hot)
             .and_then(|id| Some((id, node_of(&self.selectables, id)?)))
@@ -430,6 +431,9 @@ impl Context {
             self.touch.write(theme, false, ends, false);
         }
         self.text_selection = Some((id, cursor));
+        if !range.is_empty() {
+            self.selected_text = Some(self.text_of_node(node)[range.clone()].to_owned());
+        }
         if let Content::Text { selection, .. } | Content::Rich { selection, .. } =
             &mut self.elements[node as usize]
         {

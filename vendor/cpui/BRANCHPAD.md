@@ -29,4 +29,7 @@ Bản gốc: crate `cpui` 0.1.4 trên crates.io, dùng qua `[patch.crates-io]` t
   được bằng chuột / trackpad khi chuột nằm trên ô; chỉ kéo về con trỏ gõ khi con trỏ di chuyển hoặc chữ đổi. Bản
   gốc không nhận cuộn và mỗi khung kéo về con trỏ gõ, chữ dài hơn ô không xem lại được.
 
+- `src/context.rs` + `src/context/text.rs` (`select_text`) + `src/ui.rs` (`Ui::selected_text`): app đọc được chữ
+  đang bôi đen trong nhãn `selectable` (bản gốc chỉ cho Cmd+C chép). Panel AI dùng để trích dẫn câu trả lời.
+
 Lên phiên bản cpui mới: bỏ patch nếu bản mới đã có giới hạn frame, không thì chép lại các chỗ `[Branchpad]`.

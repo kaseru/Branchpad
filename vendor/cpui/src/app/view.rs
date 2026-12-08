@@ -1099,6 +1099,21 @@ impl View {
         }
     }
 
+    /// [Branchpad] Như bấm `shortcut` (mục thanh menu chọn bằng chuột).
+    pub(super) fn press(&mut self, shortcut: Shortcut) {
+        let input = &mut self.ctx.input;
+        input.shortcuts.push(shortcut);
+        if shortcut.pastes() {
+            if let Some(text) = platform::clipboard_text() {
+                input.text.push_str(&text);
+            }
+        } else if let Some(key) = shortcut.editing() {
+            input.push_key(key);
+        }
+        self.touched = true;
+        self.redraw();
+    }
+
     pub(super) fn key(&mut self, event: &winit::event::KeyEvent) {
         let modifiers = self.modifiers;
         let input = &mut self.ctx.input;

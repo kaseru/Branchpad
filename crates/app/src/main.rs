@@ -26,7 +26,7 @@ mod workspace;
 
 use std::path::PathBuf;
 
-use cpui::{Keymap, Options};
+use cpui::{Keymap, NativeItem, NativeMenu, Options, Shortcut};
 
 cpui::actions! {
     /// Lệnh có phím tắt / nút / menu.
@@ -95,8 +95,142 @@ fn keymap() -> Keymap {
         .bind("ctrl-shift-tab", Command::PrevTab)
         .bind("mod-,", Command::OpenSettings)
         // Bỏ thay đổi file đang chọn ở mọi chỗ trong repo (ô nhập chữ giữ ⌘⌫ cho mình), bản GPUI `actions.rs:187`.
-        .bind("mod-backspace", Command::DiscardSelected)
+        // Ctrl+Shift+D đứng trước: thanh menu hiện và bấm phím đầu, ô nhập chữ không giữ phím này.
         .bind("ctrl-shift-d", Command::DiscardSelected)
+        .bind("mod-backspace", Command::DiscardSelected)
+}
+
+/// Thanh menu macOS như bản GPUI (`actions.rs:205`). Chọn một mục = bấm phím tắt của nó: lệnh trong `keymap`
+/// lấy phím từ đó, các mục sửa chữ / trình soạn dùng phím mà ô nhập / trình soạn tự xử lý.
+fn menu_bar(km: &Keymap) -> Vec<NativeMenu> {
+    enum M {
+        Cmd(&'static str, Command),
+        Key(&'static str, &'static str),
+        Sep,
+    }
+    let menu = |title: &str, items: Vec<M>| NativeMenu {
+        title: title.to_string(),
+        items: items
+            .into_iter()
+            .filter_map(|m| match m {
+                M::Cmd(t, c) => km.keys(c).next().map(|k| NativeItem::Key(t.into(), k)),
+                M::Key(t, k) => Shortcut::parse(k).map(|k| NativeItem::Key(t.into(), k)),
+                M::Sep => Some(NativeItem::Separator),
+            })
+            .collect(),
+    };
+    use M::*;
+    let mut app = menu("Branchpad", vec![Cmd(t!("actions.app.settings"), Command::OpenSettings)]);
+    app.items.extend([
+        NativeItem::Separator,
+        NativeItem::Hide(t!("actions.app.hide").into()),
+        NativeItem::HideOthers(t!("actions.app.hide_others").into()),
+        NativeItem::ShowAll(t!("actions.app.show_all").into()),
+        NativeItem::Separator,
+        NativeItem::Quit(t!("actions.app.quit").into()),
+    ]);
+    vec![
+        app,
+        menu(
+            t!("actions.menu.file"),
+            vec![
+                Cmd(t!("actions.file.open_folder"), Command::OpenFolder),
+                Cmd(t!("actions.file.new_file"), Command::NewFile),
+                Cmd(t!("actions.file.quick_open"), Command::QuickOpen),
+                Sep,
+                Cmd(t!("actions.file.save"), Command::Save),
+                Cmd(t!("actions.file.save_all"), Command::SaveAll),
+                Cmd(t!("actions.file.close_tab"), Command::CloseTab),
+                Cmd(t!("actions.file.close_repo"), Command::CloseRepo),
+            ],
+        ),
+        menu(
+            t!("actions.menu.edit"),
+            vec![
+                Key(t!("actions.edit.undo"), "mod-z"),
+                Key(t!("actions.edit.redo"), "mod-shift-z"),
+                Sep,
+                Key(t!("actions.edit.cut"), "mod-x"),
+                Key(t!("actions.edit.copy"), "mod-c"),
+                Key(t!("actions.edit.paste"), "mod-v"),
+                Key(t!("actions.edit.select_all"), "mod-a"),
+                Sep,
+                Key(t!("actions.edit.find"), "mod-f"),
+                Key(t!("actions.edit.toggle_word_wrap"), "alt-z"),
+                Key(t!("actions.edit.zoom_in"), "mod-="),
+                Key(t!("actions.edit.zoom_out"), "mod--"),
+                Key(t!("actions.edit.zoom_reset"), "mod-0"),
+                Key(t!("actions.edit.duplicate_line"), "mod-shift-d"),
+                Key(t!("actions.edit.delete_line"), "mod-shift-k"),
+                Key(t!("actions.edit.move_line_up"), "alt-up"),
+                Key(t!("actions.edit.move_line_down"), "alt-down"),
+                Sep,
+                Cmd(t!("actions.edit.find_in_files"), Command::FindInFiles),
+                Key(t!("actions.edit.goto_line"), "ctrl-g"),
+                Key(t!("actions.edit.toggle_comment"), "mod-/"),
+            ],
+        ),
+        menu(
+            "Git",
+            vec![
+                Cmd("Commit", Command::Commit),
+                Cmd(t!("actions.git.stage_all"), Command::StageAll),
+                Cmd(t!("actions.git.unstage_all"), Command::UnstageAll),
+                Cmd(t!("actions.git.discard_selected"), Command::DiscardSelected),
+                Key(t!("actions.git.select_all_changes"), "mod-a"),
+                Sep,
+                Cmd(t!("actions.git.new_branch"), Command::NewBranch),
+                Cmd(t!("actions.git.stash"), Command::Stash),
+                Sep,
+                Cmd("Fetch", Command::Fetch),
+                Cmd("Pull", Command::Pull),
+                Cmd("Push", Command::Push),
+                Sep,
+                Cmd(t!("actions.git.refresh"), Command::Refresh),
+            ],
+        ),
+        menu(
+            t!("actions.menu.view"),
+            vec![
+                Cmd(t!("actions.view.toggle_editor"), Command::ToggleEditor),
+                Cmd(t!("actions.view.toggle_center"), Command::ToggleCenter),
+                Cmd(t!("actions.view.files_tab"), Command::FilesTab),
+                Cmd(t!("actions.view.changes_tab"), Command::ChangesTab),
+                Cmd(t!("actions.view.git_tab"), Command::GitTab),
+                Cmd(t!("actions.view.toggle_agent"), Command::ToggleAgent),
+                Cmd(t!("actions.view.next_repo"), Command::NextRepo),
+                Cmd(t!("actions.view.previous_repo"), Command::PrevRepo),
+            ],
+        ),
+    ]
+}
+
+/// Chạy từ Terminal (`branchpad .`, bản GPUI `main.rs:22`): chạy lại app ở tiến trình riêng tách khỏi terminal
+/// để terminal dùng tiếp được và ssh không bao giờ hỏi mật khẩu trên terminal. Trả về `true` khi đã tách.
+fn detach_from_terminal(args: &[std::ffi::OsString]) -> bool {
+    use std::io::IsTerminal;
+    if std::env::var_os("BRANCHPAD_FOREGROUND").is_some() || !std::io::stdin().is_terminal() {
+        return false;
+    }
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(args)
+        .env("BRANCHPAD_FOREGROUND", "1")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    match cmd.spawn() {
+        Ok(_) => true,
+        Err(e) => {
+            eprintln!("branchpad: cannot detach from terminal: {e}");
+            false
+        }
+    }
 }
 
 /// Bản release `panic = "abort"` và đã strip: báo cáo crash của macOS chỉ còn địa chỉ trần. Ghi nội dung panic
@@ -122,7 +256,8 @@ fn main() -> Result<(), cpui::Error> {
     log_panics();
     chat_hooks::install();
     // `--snapshot out.png [--dark]`: vẽ cửa sổ 1440×900 không cần màn hình rồi ghi PNG (soát giao diện).
-    let mut args = std::env::args_os().skip(1);
+    let all: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let mut args = all.iter().cloned();
     let (mut paths, mut snap, mut dark_snap) = (Vec::new(), None, false);
     while let Some(a) = args.next() {
         match a.to_str() {
@@ -130,6 +265,9 @@ fn main() -> Result<(), cpui::Error> {
             Some("--dark") => dark_snap = true,
             _ => paths.push(PathBuf::from(a)),
         }
+    }
+    if snap.is_none() && detach_from_terminal(&all) {
+        return Ok(());
     }
     // Cài đặt riêng của bản CPUI nếu đã có, không thì đọc của bản GPUI (lần đầu chạy).
     let settings = branchpad_core::Settings::load_named(workspace::SETTINGS_FILE).unwrap_or_else(branchpad_core::Settings::load);
@@ -154,11 +292,13 @@ fn main() -> Result<(), cpui::Error> {
             std::process::exit(1)
         });
     }
+    let keymap = keymap();
+    cpui::set_menu_bar(menu_bar(&keymap));
     let options = Options::new("Branchpad")
         .size(1440, 900)
         .min_size(900, 560)
         .integrated_title_bar(true)
         .themes(light, dark)
-        .keymap(keymap());
+        .keymap(keymap);
     cpui::run(options, app)
 }

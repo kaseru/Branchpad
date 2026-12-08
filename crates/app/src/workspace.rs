@@ -664,6 +664,11 @@ impl App for Workspace {
                 t.agent_w = w;
             }
         }
+        // File / thư mục macOS gửi tới (Open With, thả lên icon Dock, `open -a Branchpad path`), bản GPUI `main.rs:95`.
+        let opened = cpui::take_opened_files();
+        if !opened.is_empty() {
+            self.open_dropped(ui, &opened);
+        }
         // File / thư mục kéo từ Finder thả vào cửa sổ. Thả lên panel AI thì panel nhận (đính kèm ảnh).
         let dropped = ui.dropped_files().to_vec();
         if !dropped.is_empty() {

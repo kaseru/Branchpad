@@ -76,7 +76,7 @@ pub(crate) fn handle_app_events(
 /// # Safety
 ///
 /// On the main thread, with `imp` matching `types`.
-unsafe fn add_to_delegate(selector: Sel, imp: Imp, types: &CStr) {
+pub(super) unsafe fn add_to_delegate(selector: Sel, imp: Imp, types: &CStr) {
     // SAFETY: on the main thread, as the caller ensures; the delegate is null-checked and its
     // class is valid.
     unsafe {

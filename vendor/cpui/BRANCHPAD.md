@@ -36,4 +36,11 @@ Bản gốc: crate `cpui` 0.1.4 trên crates.io, dùng qua `[patch.crates-io]` t
   (`text_selection_end`): kéo chọn chữ xuyên nhiều nhãn `selectable` (đoạn văn, dòng danh sách… của câu trả lời
   AI), chép nối bằng xuống dòng. Bản gốc chỉ chọn trong một nhãn nên chỉ bôi đen được một đoạn / một dòng.
 
+- `src/native.rs` + `src/platform/apple/menu.rs` + `src/app/runner.rs` (`Event::Menu`, `resumed`) + `src/app/view.rs`
+  (`View::press`) + `src/app.rs` (`run`): thanh menu macOS (`cpui::set_menu_bar`, NSMenu thay menu mặc định của
+  winit) và file macOS gửi tới app (`cpui::take_opened_files`, `application:openURLs:` thêm vào application
+  delegate trước khi vòng sự kiện chạy: "Open With", thả lên icon Dock, `open -a`). Menu đầu (menu app) để AppKit xử
+  lý phím; các menu sau có delegate trả NO cho `menuHasKeyEquivalent:` nên chỉ hiện phím tắt, phím vẫn vào cửa sổ
+  như cũ (ô nhập chữ giữ ⌘C / ⌘V / ⌘A); chọn mục bằng chuột = bấm phím tắt của mục trong cửa sổ đang dùng.
+
 Lên phiên bản cpui mới: bỏ patch nếu bản mới đã có giới hạn frame, không thì chép lại các chỗ `[Branchpad]`.

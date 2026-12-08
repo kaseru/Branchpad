@@ -410,6 +410,23 @@ pub(crate) fn handle_app_events(
     apple::handle_app_events(quit, reopen);
 }
 
+/// [Branchpad] Dựng thanh menu của hệ điều hành (macOS); `chosen` nhận phím tắt của mục được chọn bằng chuột.
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+pub(crate) fn set_menu_bar(
+    menus: &[crate::native::NativeMenu],
+    chosen: impl Fn(crate::input::Shortcut) + Send + Sync + 'static,
+) {
+    #[cfg(target_os = "macos")]
+    apple::set_menu_bar(menus, chosen);
+}
+
+/// [Branchpad] Nhận file hệ điều hành gửi tới app (macOS: Open With, thả lên icon Dock); `opened` báo có file.
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+pub(crate) fn handle_open_files(opened: impl Fn() + Send + Sync + 'static) {
+    #[cfg(target_os = "macos")]
+    apple::handle_open_files(opened);
+}
+
 /// Shows `window`, created hidden. One opened without taking the keyboard leaves it where it is.
 #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
 pub(crate) fn show_window(window: &Window, focused: bool) {

@@ -31,6 +31,8 @@ pub(super) enum Event {
     Quit,
     /// The user opened the application again while it runs (macOS).
     Reopen,
+    /// [Branchpad] Mục thanh menu được chọn bằng chuột: bấm phím tắt của nó trong cửa sổ đang dùng.
+    Menu(crate::input::Shortcut),
 }
 
 impl From<accesskit_winit::Event> for Event {
@@ -406,6 +408,12 @@ impl<A: App> ApplicationHandler<Event> for Runner<A> {
                 }
             }
             Event::Quit => self.quit_requested(event_loop),
+            Event::Menu(shortcut) => {
+                let focused = self.views.iter().position(|v| v.ctx.window_focused).unwrap_or(0);
+                if let Some(view) = self.views.get_mut(focused) {
+                    view.press(shortcut);
+                }
+            }
         }
     }
 
@@ -427,6 +435,11 @@ impl<A: App> ApplicationHandler<Event> for Runner<A> {
         let proxy = self.shared.proxy.clone();
         platform::watch_appearance(move || {
             let _ = proxy.send_event(Event::Settings);
+        });
+        // [Branchpad] Sau menu mặc định của winit (dựng trong `applicationDidFinishLaunching:`), thay bằng menu của app.
+        let menu = self.shared.proxy.clone();
+        platform::set_menu_bar(&crate::native::take_menu_bar(), move |shortcut| {
+            let _ = menu.send_event(Event::Menu(shortcut));
         });
         let (quit, reopen) = (self.shared.proxy.clone(), self.shared.proxy.clone());
         platform::handle_app_events(

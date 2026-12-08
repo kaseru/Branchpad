@@ -43,5 +43,8 @@
   "actions.view.git_tab": "Show Git",
   "actions.view.toggle_center": "Show/Hide History Column",
   "actions.view.toggle_agent": "Show/Hide AI Panel",
-  "actions.file.new_file": "New File"
+  "actions.file.new_file": "New File",
+  "actions.app.hide": "Hide Branchpad",
+  "actions.app.hide_others": "Hide Others",
+  "actions.app.show_all": "Show All"
 }

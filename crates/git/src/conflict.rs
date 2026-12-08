@@ -158,6 +158,11 @@ pub fn conflict_count(parts: &[ConflictPart]) -> usize {
 }
 
 impl Repo {
+    /// File còn xung đột chưa đánh dấu đã xử lý (index có mục "unmerged" của nó).
+    pub fn is_unmerged(&self, path: &str) -> Result<bool> {
+        Ok(!self.run(&["ls-files", "-u", "--", path])?.trim().is_empty())
+    }
+
     /// Đánh dấu file đã xử lý xung đột.
     pub fn mark_resolved(&self, path: &str) -> Result<()> {
         self.run(&["add", "--", path]).map(drop)

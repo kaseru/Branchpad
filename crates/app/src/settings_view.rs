@@ -1,6 +1,6 @@
 //! Màn Cài đặt (⌘, hoặc nút bánh răng trên thanh tab), như bản GPUI: cột trái chọn mục, bên phải nội dung.
 //!
-//! - Giao diện: 7 theme, cỡ chữ giao diện.
+//! - Giao diện: 7 theme, cỡ chữ giao diện, mật độ dòng.
 //! - Trình soạn: cỡ chữ code, tự lưu, giới hạn 60 khung hình / giây.
 //! - Trợ lý AI: CLI mặc định, đường dẫn / model từng CLI, token Claude trong Keychain, cho chạy lệnh shell.
 //!
@@ -36,6 +36,7 @@ pub struct Changes {
     pub frame_rate: bool,
     pub auto_save: bool,
     pub agent: bool,
+    pub density: bool,
 }
 
 /// CLI dò được: (loại, đường dẫn, phiên bản).
@@ -171,11 +172,14 @@ impl SettingsView {
         let mut pick = None;
         let mut reset = false;
         ui.column().w(200).h(Sizing::FILL).pr(12).gap(4).children(|ui| {
-            ui.row().px(8).pb(10).gap(8).items_center().children(|ui| {
+            ui.row().px(8).pb(10).gap(8).items_start().children(|ui| {
                 ui.row().size(24, 24).rounded_md().bg(p.primary.alpha(0.15)).items_center().justify_center().children(|ui| {
                     ui.icon(IconName::Settings).size(14).text_color(p.primary);
                 });
-                ui.text(t!("settings.title")).font_bold();
+                ui.column().w_fill().gap(2).children(|ui| {
+                    ui.text(t!("settings.title")).font_bold();
+                    ui.text(t!("settings.subtitle")).text_size(XS).muted();
+                });
             });
             for (tab, icon, label) in [
                 (Tab::Appearance, IconName::Palette, t!("settings.tab.appearance")),
@@ -220,7 +224,7 @@ impl SettingsView {
             *s = Settings { repos: keep.repos, active: keep.active, active_repo: keep.active_repo, repo_state: keep.repo_state, agent_panel_width: keep.agent_panel_width, ..Settings::default() };
             self.paths = Default::default();
             self.models = Default::default();
-            *ch = Changes { theme: true, editor_font: true, frame_rate: true, auto_save: true, agent: true };
+            *ch = Changes { theme: true, editor_font: true, frame_rate: true, auto_save: true, agent: true, density: true };
         }
     }
 
@@ -384,8 +388,8 @@ fn appearance(ui: &mut Ui<'_>, p: &Pal, s: &mut Settings, ch: &mut Changes) {
         let card_w = ((860.0 - 40.0 - 213.0 - 48.0 - 24.0) / 3.0_f32).floor();
         for chunk in style::THEMES.chunks(3) {
             ui.row().w_fill().gap(12).children(|ui| {
-                for &(id, key) in chunk {
-                    if theme_card(ui, p, id, key, s.theme == id, card_w) {
+                for &(id, key, desc) in chunk {
+                    if theme_card(ui, p, (id, key, desc), s.theme == id, card_w) {
                         s.theme = id.to_string();
                         ch.theme = true;
                     }
@@ -404,11 +408,27 @@ fn appearance(ui: &mut Ui<'_>, p: &Pal, s: &mut Settings, ch: &mut Changes) {
         ui.row().w_fill().px(14).py(10).rounded_lg().bg(p.card.alpha(0.6)).border(1, p.border).children(|ui| {
             ui.text(t!("settings.preview_text")).text_size(s.ui_font_size - 1.0);
         });
+        // Mật độ dòng (bản GPUI `settings_view.rs:~680`): chiều cao dòng của cây nhánh, danh sách thay đổi, kết quả tìm.
+        setting_row(ui, t!("settings.section.density"), t!("settings.density_desc"), |ui| {
+            let mut h = s.row_height.round() as u32;
+            if ui
+                .segmented(&mut h)
+                .small()
+                .children(|g| {
+                    g.item(22, t!("settings.row_height.compact"));
+                    g.item(26, t!("settings.row_height.standard"));
+                    g.item(30, t!("settings.row_height.relaxed"));
+                })
+            {
+                s.row_height = h as f32;
+                ch.density = true;
+            }
+        });
     });
 }
 
-/// Thẻ theme: hình IDE thu nhỏ bằng màu của theme, tên và dấu ✓ khi đang chọn. Trả về `true` khi bấm.
-fn theme_card(ui: &mut Ui<'_>, p: &Pal, id: &str, key: &'static str, on: bool, w: f32) -> bool {
+/// Thẻ theme: hình IDE thu nhỏ bằng màu của theme, tên, mô tả và dấu ✓ khi đang chọn. Trả về `true` khi bấm.
+fn theme_card(ui: &mut Ui<'_>, p: &Pal, (id, key, desc): (&str, &'static str, &'static str), on: bool, w: f32) -> bool {
     let (light, dark) = style::palettes(id);
     let system = id == "system";
     let border = if on { p.primary } else { p.border };
@@ -429,14 +449,18 @@ fn theme_card(ui: &mut Ui<'_>, p: &Pal, id: &str, key: &'static str, on: bool, w
                     mockup(pt, &dark, Rect::new(0.0, 0.0, w, h));
                 }
             });
-            ui.row().w_fill().h(30).px(10).gap(6).items_center().bg(if on { p.primary.alpha(0.1) } else { p.card.alpha(0.4) }).children(|ui| {
-                let name = ui.text(tr(key)).text_size(XS).truncate().w_fill().text_color(if on { p.primary } else { p.fg });
-                if on {
-                    name.font_semibold();
-                    ui.row().size(14, 14).rounded_full().bg(p.primary).items_center().justify_center().children(|ui| {
-                        ui.icon(IconName::Check).size(10).text_color(p.on_primary);
-                    });
-                }
+            ui.column().w_fill().px(10).py(6).gap(2).bg(if on { p.primary.alpha(0.1) } else { p.card.alpha(0.4) }).children(|ui| {
+                ui.row().w_fill().gap(6).items_center().children(|ui| {
+                    let name = ui.text(tr(key)).text_size(XS).truncate().w_fill().text_color(if on { p.primary } else { p.fg });
+                    if on {
+                        name.font_semibold();
+                        ui.row().size(14, 14).rounded_full().bg(p.primary).items_center().justify_center().children(|ui| {
+                            ui.icon(IconName::Check).size(10).text_color(p.on_primary);
+                        });
+                    }
+                });
+                // Mô tả ngắn của theme (`settings.theme.*_desc`).
+                ui.text(tr(desc)).text_size(11).muted().truncate().w_fill();
             });
         });
     r.clicked()

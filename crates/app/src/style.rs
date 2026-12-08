@@ -5,6 +5,19 @@ use cpui::{Color, IconName, Theme, Ui};
 
 /// Chiều cao dòng danh sách (bản GPUI: `ROW_H` = 25).
 pub const ROW_H: f32 = 25.0;
+
+/// Chiều cao dòng theo cài đặt "Mật độ dòng" (Compact 22 / Standard 26 / Relaxed 30), lưu dạng bit của `f32`.
+static ROW: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x41d0_0000); // 26.0
+
+/// Chiều cao dòng của các danh sách ở cột trái (cây nhánh, thay đổi, kết quả tìm…) theo cài đặt.
+pub fn row_h() -> f32 {
+    f32::from_bits(ROW.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Đặt chiều cao dòng (cài đặt `row_height`), giữ trong khoảng dùng được.
+pub fn set_row_h(h: f32) {
+    ROW.store(h.clamp(18.0, 40.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
 /// Chiều cao thanh tab repo / thanh công cụ.
 pub const BAR_H: f32 = 38.0;
 /// Chữ nhỏ (`text_xs`) và chữ dòng (`text_sm`) của bản GPUI.
@@ -188,15 +201,15 @@ pub fn pal(ui: &Ui<'_>) -> Pal {
     if ui.theme().is_dark() { dark } else { light }
 }
 
-/// Các theme trong Cài đặt: (id, khoá chữ tên).
-pub const THEMES: &[(&str, &str)] = &[
-    ("system", "settings.theme.system"),
-    ("modern-dark", "settings.theme.modern_dark"),
-    ("one-dark", "settings.theme.one_dark"),
-    ("nord", "settings.theme.nord"),
-    ("tokyo-night", "settings.theme.tokyo_night"),
-    ("modern-light", "settings.theme.modern_light"),
-    ("warm-paper", "settings.theme.warm_paper"),
+/// Các theme trong Cài đặt: (id, khoá chữ tên, khoá chữ mô tả).
+pub const THEMES: &[(&str, &str, &str)] = &[
+    ("system", "settings.theme.system", "settings.theme.system_desc"),
+    ("modern-dark", "settings.theme.modern_dark", "settings.theme.modern_dark_desc"),
+    ("one-dark", "settings.theme.one_dark", "settings.theme.one_dark_desc"),
+    ("nord", "settings.theme.nord", "settings.theme.nord_desc"),
+    ("tokyo-night", "settings.theme.tokyo_night", "settings.theme.tokyo_night_desc"),
+    ("modern-light", "settings.theme.modern_light", "settings.theme.modern_light_desc"),
+    ("warm-paper", "settings.theme.warm_paper", "settings.theme.warm_paper_desc"),
 ];
 
 /// Màu làn đồ thị thứ `i`: `hsla(hue, 0.65, 0.52)` như bản GPUI.

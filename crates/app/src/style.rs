@@ -165,25 +165,39 @@ pub fn theme(p: &Pal, font: f32) -> Theme {
     t
 }
 
-static PALS: std::sync::OnceLock<(Pal, Pal)> = std::sync::OnceLock::new();
+/// Theme đang dùng (đổi được trong Cài đặt lúc đang chạy): id và bảng màu (sáng, tối).
+static CURRENT: std::sync::RwLock<Option<(String, Pal, Pal)>> = std::sync::RwLock::new(None);
 
-static THEME_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-
+/// Chọn theme `id`; trả về bảng màu (sáng, tối) để dựng theme CPUI.
 pub fn init(id: &str) -> (Pal, Pal) {
-    let _ = THEME_ID.set(id.to_string());
-    *PALS.get_or_init(|| palettes(id))
+    let (light, dark) = palettes(id);
+    if let Ok(mut c) = CURRENT.write() {
+        *c = Some((id.to_string(), light, dark));
+    }
+    (light, dark)
 }
 
 /// Theme trong cài đặt (cho bảng màu cú pháp).
 pub fn theme_id() -> String {
-    THEME_ID.get().cloned().unwrap_or_else(|| "system".into())
+    CURRENT.read().ok().and_then(|c| c.as_ref().map(|c| c.0.clone())).unwrap_or_else(|| "system".into())
 }
 
 /// Bảng màu đang hiện (theo sáng / tối của theme cửa sổ).
 pub fn pal(ui: &Ui<'_>) -> Pal {
-    let (light, dark) = PALS.get().copied().unwrap_or_else(|| palettes("system"));
+    let (light, dark) = CURRENT.read().ok().and_then(|c| c.as_ref().map(|c| (c.1, c.2))).unwrap_or_else(|| palettes("system"));
     if ui.theme().is_dark() { dark } else { light }
 }
+
+/// Các theme trong Cài đặt: (id, khoá chữ tên).
+pub const THEMES: &[(&str, &str)] = &[
+    ("system", "settings.theme.system"),
+    ("modern-dark", "settings.theme.modern_dark"),
+    ("one-dark", "settings.theme.one_dark"),
+    ("nord", "settings.theme.nord"),
+    ("tokyo-night", "settings.theme.tokyo_night"),
+    ("modern-light", "settings.theme.modern_light"),
+    ("warm-paper", "settings.theme.warm_paper"),
+];
 
 /// Màu làn đồ thị thứ `i`: `hsla(hue, 0.65, 0.52)` như bản GPUI.
 pub fn lane_color(i: usize) -> Color {

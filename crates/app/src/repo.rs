@@ -85,7 +85,7 @@ pub struct RepoTab {
     pub detail: Detail,
     pub editor: Editor,
     pub search: Search,
-    chat: ChatApp,
+    pub chat: ChatApp,
     pub side: SideTab,
     pub commit_msg: String,
     pub amend: bool,
@@ -210,7 +210,7 @@ impl RepoTab {
             tree,
             history,
             detail: Detail::None,
-            editor: Editor::default(),
+            editor: Editor::with_auto_save(settings.auto_save),
             search: Search::default(),
             chat,
             side: match state.sidebar.as_str() {

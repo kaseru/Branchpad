@@ -129,6 +129,23 @@ impl ChatApp {
         }
     }
 
+    /// Cài đặt AI đổi trong màn Cài đặt (CLI mặc định, đường dẫn, model, quyền shell, token Claude):
+    /// nhận cài đặt mới và dò lại CLI + đọc lại token ở lần vẽ tới.
+    pub fn apply_settings(&mut self, s: &Settings) {
+        self.settings.agent_cli = s.agent_cli.clone();
+        self.settings.claude_path = s.claude_path.clone();
+        self.settings.codex_path = s.codex_path.clone();
+        self.settings.agy_path = s.agy_path.clone();
+        self.settings.claude_model = s.claude_model.clone();
+        self.settings.codex_model = s.codex_model.clone();
+        self.settings.agy_model = s.agy_model.clone();
+        self.settings.agent_allow_shell = s.agent_allow_shell;
+        if self.detect.is_none() {
+            self.bins.clear();
+            self.detect_started = false;
+        }
+    }
+
     fn binary(&self, kind: CliKind) -> Option<&PathBuf> {
         self.bins.iter().find(|(k, _)| *k == kind).map(|(_, p)| p)
     }

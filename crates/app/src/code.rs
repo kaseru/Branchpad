@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use branchpad_core::{LineMarkKind, Settings};
+use branchpad_core::LineMarkKind;
 use cpui::{Color, Font, Key, Rect, Response, Shortcut, Sizing, Ui};
 
 use crate::buffer::{Buffer, Pos};
@@ -93,10 +93,22 @@ fn disp(s: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// Cỡ chữ trình soạn trong Cài đặt (`editor_font_size`), dùng cho tab mới mở và Cmd+0.
+static EDITOR_FONT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn set_editor_font(size: f32) {
+    EDITOR_FONT.store(size.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn editor_font() -> f32 {
+    let size = f32::from_bits(EDITOR_FONT.load(std::sync::atomic::Ordering::Relaxed));
+    if size >= 9.0 { size } else { 14.0 }
+}
+
 impl CodeView {
     pub fn new(text: &str, path: &std::path::Path, base: Option<String>) -> Self {
         let lang = branchpad_core::language_for(path);
-        let size = Settings::load().editor_font_size;
+        let size = editor_font();
         Self {
             buf: Buffer::from_text(text),
             lang,
@@ -704,7 +716,7 @@ impl CodeView {
             self.font_size = (self.font_size - 1.0).max(9.0);
         }
         if sc(ui, "mod-0") {
-            self.font_size = Settings::load().editor_font_size.max(9.0);
+            self.font_size = editor_font();
         }
         if (self.buf.cur, self.buf.version) != before {
             self.follow = true;

@@ -421,6 +421,7 @@ dependencies = [
 name = "branchpad"
 version = "0.1.0"
 dependencies = [
+ "branchpad-agent",
  "branchpad-chat",
  "branchpad-core",
  "cpui",

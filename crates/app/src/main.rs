@@ -17,6 +17,7 @@ mod jobs;
 mod ops;
 mod repo;
 mod search;
+mod settings_view;
 mod sidebar;
 mod style;
 mod widgets;
@@ -56,6 +57,7 @@ cpui::actions! {
         Commit = "commit",
         NextTab = "next_tab",
         PrevTab = "prev_tab",
+        OpenSettings = "open_settings",
     }
 }
 
@@ -89,6 +91,7 @@ fn keymap() -> Keymap {
         .bind("mod-enter", Command::Commit)
         .bind("ctrl-tab", Command::NextTab)
         .bind("ctrl-shift-tab", Command::PrevTab)
+        .bind("mod-,", Command::OpenSettings)
 }
 
 fn main() -> Result<(), cpui::Error> {
@@ -112,6 +115,7 @@ fn main() -> Result<(), cpui::Error> {
     // Theme như bản GPUI: theme chọn trong Cài đặt, "system" theo sáng / tối của macOS.
     let (light, dark) = style::init(&settings.theme);
     let font = settings.ui_font_size;
+    code::set_editor_font(settings.editor_font_size);
     let (light, dark) = (style::theme(&light, font), style::theme(&dark, font));
     let mut app = workspace::Workspace::new(settings, paths);
     if let Some(out) = snap {

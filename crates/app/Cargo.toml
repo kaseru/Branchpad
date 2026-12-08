@@ -12,6 +12,8 @@ path = "src/main.rs"
 
 [dependencies]
 branchpad-core.workspace = true
+# Cài đặt AI: dò CLI, token Claude trong Keychain.
+branchpad-agent.workspace = true
 # Cho `i18n.rs` (đọc file chữ JSON trong `locales/`).
 serde_json.workspace = true
 branchpad-chat = { path = "../chat-cpui" }

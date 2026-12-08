@@ -25,6 +25,8 @@ pub struct FileTab {
     pub conflict: bool,
     /// File ảnh (PNG, JPEG, WebP, GIF, SVG): hiện ảnh thay cho trình soạn, `view` để trống, không lưu.
     pub image: Option<ImageView>,
+    /// Tự lưu: phiên bản nội dung lần cuối thấy đổi và lúc đó.
+    edited: Option<(u64, std::time::Instant)>,
 }
 
 impl FileTab {
@@ -46,9 +48,15 @@ pub struct Editor {
     /// Tab chờ hỏi "lưu không" trước khi đóng.
     /// (tab, đã mở hộp hỏi chưa).
     closing: Option<(usize, bool)>,
+    /// Cài đặt "Auto Save": lưu file 1 giây sau khi ngừng gõ.
+    pub auto_save: bool,
 }
 
 impl Editor {
+    pub fn with_auto_save(auto_save: bool) -> Self {
+        Self { auto_save, ..Self::default() }
+    }
+
     /// Mở file; `base` là nội dung trong git (HEAD) để đánh dấu dòng thêm / sửa / xoá.
     pub fn open(&mut self, path: &Path, base: Option<String>) {
         if let Some(i) = self.tabs.iter().position(|t| t.path == path) {
@@ -70,7 +78,7 @@ impl Editor {
         if image_view::is_image(path) {
             let view = CodeView::new("", path, None);
             let image = Some(ImageView::load(path));
-            self.tabs.push(FileTab { path: path.to_path_buf(), saved_version: view.buf.version, view, conflict: false, image });
+            self.tabs.push(FileTab { path: path.to_path_buf(), saved_version: view.buf.version, view, conflict: false, image, edited: None });
             self.active = self.tabs.len() - 1;
             return;
         }
@@ -80,7 +88,7 @@ impl Editor {
         }
         let text = String::from_utf8_lossy(&bytes).into_owned();
         let view = CodeView::new(&text, path, base);
-        self.tabs.push(FileTab { path: path.to_path_buf(), saved_version: view.buf.version, view, conflict: false, image: None });
+        self.tabs.push(FileTab { path: path.to_path_buf(), saved_version: view.buf.version, view, conflict: false, image: None, edited: None });
         self.active = self.tabs.len() - 1;
     }
 
@@ -120,7 +128,42 @@ impl Editor {
     }
 
     pub fn save_active(&mut self) -> Result<(), String> {
-        let Some(tab) = self.tabs.get_mut(self.active) else { return Ok(()) };
+        self.save_tab(self.active)
+    }
+
+    /// Tự lưu (cài đặt Auto Save): tab chưa lưu, không xung đột với bản trên đĩa, ngừng gõ 1 giây thì lưu.
+    /// Trả về `true` khi còn tab chờ lưu (cần vẽ lại sau).
+    fn auto_save_tick(&mut self) -> bool {
+        if !self.auto_save {
+            return false;
+        }
+        let mut waiting = false;
+        for i in 0..self.tabs.len() {
+            let tab = &mut self.tabs[i];
+            if !tab.dirty() || tab.conflict || tab.image.is_some() {
+                tab.edited = None;
+                continue;
+            }
+            let v = tab.view.buf.version;
+            match tab.edited {
+                Some((seen, at)) if seen == v && at.elapsed() >= std::time::Duration::from_secs(1) => {
+                    tab.edited = None;
+                    if let Err(e) = self.save_tab(i) {
+                        self.errors.push(e);
+                    }
+                }
+                Some((seen, _)) if seen == v => waiting = true,
+                _ => {
+                    tab.edited = Some((v, std::time::Instant::now()));
+                    waiting = true;
+                }
+            }
+        }
+        waiting
+    }
+
+    fn save_tab(&mut self, i: usize) -> Result<(), String> {
+        let Some(tab) = self.tabs.get_mut(i) else { return Ok(()) };
         if tab.image.is_some() {
             return Ok(());
         }
@@ -180,6 +223,9 @@ impl RepoTab {
         let agent_on = self.show_agent_flag();
         let (ai_busy, ai_wait) = (self.ai_running(), self.ai_waiting());
         let ed = &mut self.editor;
+        if ed.auto_save_tick() {
+            ui.request_repaint_after(std::time::Duration::from_millis(250));
+        }
         for e in ed.errors.drain(..) {
             self.message = Some((e, crate::repo::MsgKind::Error));
         }

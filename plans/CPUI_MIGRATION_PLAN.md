@@ -179,9 +179,9 @@ crate app GPUI, `vendor/gpui`, `vendor/gpui-component`, bản thử `crates/chat
   Thay đổi (⌘ / ⇧-click, ↑ ↓, Space, ⌫, ⌘A); giữ CRLF khi lưu.
 - Còn thiếu so với bản GPUI:
   - Cao: khung xử lý xung đột theo khối (Ours / Theirs / Both, lưu và đánh dấu đã xử lý).
-  - Trung bình: màn Cài đặt, thanh menu; rebase tương tác; tạo / áp patch; so sánh hai file; xem trước markdown;
-    xem ảnh; tab chỉ đọc cho file của commit cũ (bấm đúp file trong commit); file Untitled + Save As; tab xem trước
-    khi bấm một lần; tự lưu; kéo đổi thứ tự tab repo / tab file; mở thư mục chứa nhiều repo; kéo thả từ Finder; nhánh
+  - Trung bình: thanh menu; rebase tương tác; tạo / áp patch; so sánh hai file; xem trước markdown;
+    tab chỉ đọc cho file của commit cũ (bấm đúp file trong commit); file Untitled + Save As; tab xem trước
+    khi bấm một lần; kéo đổi thứ tự tab repo / tab file; mở thư mục chứa nhiều repo; kéo thả từ Finder; nhánh
     gom thư mục theo "/"; bấm nhánh / tag nhảy tới commit; menu đầy đủ của nhánh trên commit; Stage hunk cho file
     mới; Cmd+P nhận đường dẫn / `:dòng`; tìm trong thư mục chờ gõ xong + thu gọn kết quả; panel AI: "View diff" trên
     thẻ file, màn thiếu CLI, đính kèm ảnh, trích dẫn, hạn mức gói, nút mở worktree, danh sách lịch sử có xoá / giờ,
@@ -192,4 +192,7 @@ crate app GPUI, `vendor/gpui`, `vendor/gpui-component`, bản thử `crates/chat
   `scripts/release-macos.sh` đóng gói thành `Branchpad.app` (bundle id `vn.kaseru.branchpad`). Giữ `crates/chat-cpui`
   vì app dùng nó làm panel AI. Chữ giao diện (`crates/app/locales`, `src/i18n.rs`) và logo agent giữ lại. Cài đặt vẫn
   lưu ở `settings-cpui.json` (chưa có thì đọc `settings.json` cũ). Code GPUI cũ xem lại ở commit `8c894e2` trở về trước.
+- Sau GĐ8 (08/12/2026): xem ảnh PNG / JPEG / WebP / GIF / SVG trong trình soạn; màn Cài đặt (⌘, / nút bánh răng):
+  theme, cỡ chữ giao diện, cỡ chữ code, tự lưu, giới hạn 60 khung hình / giây, AI (CLI mặc định, đường dẫn / model,
+  token Claude trong Keychain, cho chạy shell), áp ngay không cần mở lại app. Chưa có: chọn font chữ đều, mật độ dòng.
 - Chưa làm: GĐ7.

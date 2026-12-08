@@ -24,6 +24,8 @@ type Loaded = (usize, PathBuf, Result<Preload, String>);
 
 pub struct Workspace {
     settings: Settings,
+    /// Màn Cài đặt (⌘,).
+    settings_view: crate::settings_view::SettingsView,
     /// Repo chờ mở ở khung hình đầu (cần `Waker`).
     pending: Vec<PathBuf>,
     pub tabs: Vec<RepoTab>,
@@ -58,6 +60,7 @@ impl Workspace {
         let (loaded_tx, loaded_rx) = mpsc::channel();
         Self {
             settings,
+            settings_view: Default::default(),
             pending,
             tabs: Vec::new(),
             closing: None,
@@ -171,6 +174,9 @@ impl Workspace {
     }
 
     fn handle_actions(&mut self, ui: &mut Ui<'_>) {
+        if ui.action(Command::OpenSettings) {
+            self.settings_view.want_open = true;
+        }
         if ui.action(Command::OpenFolder) {
             ui.show_file_dialog("open", FileDialog::open_folder().title(t!("workspace.open_folder.prompt")));
         }
@@ -328,6 +334,8 @@ impl Workspace {
             }
             ui.button("").icon(IconName::Plus).small().ghost().tooltip(t!("workspace.open_folder.tooltip")).action(Command::OpenFolder);
             ui.spacer();
+            ui.button("").icon(IconName::Settings).small().ghost().tooltip(t!("settings.open_tooltip")).action(Command::OpenSettings);
+            ui.row().w(8).children(|_| {});
         });
         ui.separator();
         if let Some(i) = select {
@@ -338,6 +346,40 @@ impl Workspace {
         if let Some(i) = close {
             self.ask_close(i);
         }
+    }
+
+    /// Áp cài đặt vừa đổi trong màn Cài đặt (lưu file ở `save_state`).
+    fn apply_settings(&mut self, ui: &mut Ui<'_>, ch: crate::settings_view::Changes) {
+        let s = &self.settings;
+        if ch.theme {
+            let (light, dark) = style::init(&s.theme);
+            ui.set_themes(style::theme(&light, s.ui_font_size), style::theme(&dark, s.ui_font_size));
+        }
+        if ch.editor_font {
+            crate::code::set_editor_font(s.editor_font_size);
+            for tab in &mut self.tabs {
+                for f in &mut tab.editor.tabs {
+                    f.view.font_size = s.editor_font_size;
+                }
+            }
+        }
+        if ch.frame_rate {
+            cpui::set_max_frame_rate(s.limit_frame_rate.then_some(60.0));
+        }
+        for tab in &mut self.tabs {
+            if ch.auto_save {
+                tab.editor.auto_save = s.auto_save;
+            }
+            if ch.agent {
+                tab.chat.apply_settings(s);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn apply_settings_for_test(&mut self) {
+        crate::style::init(&self.settings.theme);
+        crate::code::set_editor_font(self.settings.editor_font_size);
     }
 
     /// Màn chờ lúc mở lại repo (bản GPUI cũng có): cửa sổ hiện ngay, repo nạp ở luồng nền.
@@ -420,6 +462,8 @@ impl App for Workspace {
         }
         self.handle_actions(ui);
         self.close_dialog(ui);
+        let changes = self.settings_view.show(ui, &mut self.settings);
+        self.apply_settings(ui, changes);
         let mut close_errors = false;
         ui.column().fill().children(|ui| {
             self.tab_bar(ui);
@@ -650,6 +694,33 @@ mod tests {
         assert!(app.errors.is_empty(), "no error: {:?}", app.errors);
         assert_eq!(std::fs::read(dir.join("icon.png")).unwrap(), png, "save does not overwrite the image");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Màn Cài đặt mở được, đổi theme / cỡ chữ áp ngay.
+    /// Ảnh để soát: `BP_SETTINGS_SNAP=/tmp/set cargo test -p branchpad settings_screen` (ra set-0/1/2.png).
+    #[test]
+    fn settings_screen() {
+        let mut app = Workspace::new(Settings::default(), Vec::new());
+        let mut target = Offscreen::new(1200.0, 760.0, 1.0).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        app.settings_view.want_open = true;
+        for _ in 0..3 {
+            ctx.frame(&mut target, &mut app);
+        }
+        app.settings.theme = "nord".into();
+        app.settings.editor_font_size = 18.0;
+        app.apply_settings_for_test();
+        assert_eq!(crate::style::theme_id(), "nord");
+        assert_eq!(crate::code::editor_font(), 18.0);
+        if let Ok(out) = std::env::var("BP_SETTINGS_SNAP") {
+            for (i, tab) in [crate::settings_view::Tab::Appearance, crate::settings_view::Tab::Editor, crate::settings_view::Tab::Agent].into_iter().enumerate() {
+                app.settings_view.tab = tab;
+                app.settings_view.want_open = true;
+                branchpad_chat::snapshot::render_with(&mut app, 1200.0, 760.0, Theme::dark(), std::path::Path::new(&format!("{out}-{i}.png")), |_| false).unwrap();
+            }
+        }
+        crate::style::init("system");
+        crate::code::set_editor_font(14.0);
     }
 
     /// Mở lại repo ở luồng nền: khung đầu hiện màn chờ ngay, nạp xong thì tab đúng thứ tự và chọn lại repo cũ.

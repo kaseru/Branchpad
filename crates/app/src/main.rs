@@ -7,6 +7,7 @@
 pub mod i18n;
 
 mod buffer;
+mod chat_hooks;
 mod code;
 mod detail;
 mod editor;
@@ -115,6 +116,7 @@ fn log_panics() {
 
 fn main() -> Result<(), cpui::Error> {
     log_panics();
+    chat_hooks::install();
     // `--snapshot out.png [--dark]`: vẽ cửa sổ 1440×900 không cần màn hình rồi ghi PNG (soát giao diện).
     let mut args = std::env::args_os().skip(1);
     let (mut paths, mut snap, mut dark_snap) = (Vec::new(), None, false);

@@ -1,8 +1,25 @@
 //! Icon riêng của panel AI vẽ bằng path: logo Claude / Codex / Antigravity (SVG trong
 //! `crates/app/assets/icons/bp`), vòng tròn có dấu tích / dấu X (CPUI không có sẵn).
 
+use std::sync::OnceLock;
+
 use branchpad_agent::CliKind;
-use cpui::{Color, FillRule, LineCap, LineJoin, Painter, Path, Rect, StrokeStyle};
+use cpui::{Color, FillRule, IconName, LineCap, LineJoin, Painter, Path, Rect, StrokeStyle};
+
+/// Icon + màu theo tên file (thẻ file AI đã sửa), app đặt bằng [`set_file_icon`] để dùng chung bảng icon với
+/// cây file của app.
+pub type FileIcon = fn(&str) -> (IconName, Color);
+
+static FILE_ICON: OnceLock<FileIcon> = OnceLock::new();
+
+pub fn set_file_icon(f: FileIcon) {
+    let _ = FILE_ICON.set(f);
+}
+
+/// Icon của file `name`; app chưa đặt hook thì `None`.
+pub fn file_icon(name: &str) -> Option<(IconName, Color)> {
+    FILE_ICON.get().map(|f| f(name))
+}
 
 const CLAUDE: &str = include_str!("../../app/assets/icons/bp/claude.svg");
 const CODEX: &str = include_str!("../../app/assets/icons/bp/codex.svg");

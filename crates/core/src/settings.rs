@@ -70,6 +70,8 @@ pub struct RepoState {
     pub center_w: f32,
     pub editor_w: f32,
     pub history_h: f32,
+    /// Số dòng ô soạn tin panel AI (kéo mép trên để đổi); 0 = mặc định.
+    pub agent_input_rows: u32,
 }
 
 impl Default for Settings {

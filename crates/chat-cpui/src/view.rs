@@ -471,9 +471,41 @@ impl ChatApp {
                 .bg(c.card)
                 .shadow_sm()
                 .children(|ui| {
-                    ui.column().w_fill().px(4).pt(6).children(|ui| {
+                    // Thanh nắm ở mép trên thẻ: kéo lên cho ô soạn cao thêm, kéo xuống thấp lại; bấm đúp về mặc định.
+                    let max_rows = ((self.panel_rect.h * 0.6 / INPUT_LINE).floor() as u32).clamp(INPUT_ROWS, INPUT_ROWS_MAX);
+                    let dragging = self.input_resize.is_some();
+                    let grip = hot(ui, "composer-grip", Sizing::FILL, 8.0, |p, hov| {
+                        // Luôn hiện mờ cho biết kéo được; rê chuột vào thì rõ, đang kéo thì màu chính.
+                        let (w, _) = p.size();
+                        let color = if dragging { c.primary } else if hov { c.muted.alpha(0.8) } else { c.muted.alpha(0.25) };
+                        p.rounded(Rect::new((w - 36.0) / 2.0, 3.0, 36.0, 4.0), 2.0, color);
+                    });
+                    if grip.hovered() || dragging {
+                        ui.set_cursor(cpui::CursorIcon::ResizeRow);
+                    }
+                    let input = ui.input();
+                    let (pointer, down) = (input.pointer, input.down);
+                    if grip.double_clicked() {
+                        self.input_rows = INPUT_ROWS;
+                        self.input_resize = None;
+                    } else if grip.pressed() && !dragging {
+                        if let Some((_, y)) = pointer {
+                            self.input_resize = Some((y, self.input_rows));
+                        }
+                    }
+                    if let Some((y0, rows0)) = self.input_resize {
+                        match pointer.filter(|_| down) {
+                            Some((_, y)) => {
+                                let rows = rows0 as f32 + (y0 - y) / INPUT_LINE;
+                                self.input_rows = (rows.round().max(0.0) as u32).clamp(INPUT_ROWS, max_rows);
+                            }
+                            None => self.input_resize = None,
+                        }
+                    }
+                    let rows = self.input_rows.clamp(INPUT_ROWS, max_rows);
+                    ui.column().w_fill().px(4).children(|ui| {
                         let r = ui.with_theme(field_theme, |ui| {
-                            ui.textarea(&mut self.input).multiline(3).placeholder(t!("agent.input.placeholder")).autofocus().response()
+                            ui.textarea(&mut self.input).multiline(rows).placeholder(t!("agent.input.placeholder")).autofocus().response()
                         });
                         if std::mem::take(&mut self.focus_composer) {
                             ui.focus(&r);
@@ -796,6 +828,11 @@ pub fn row(ui: &mut Ui<'_>, s: &Session, start: usize, end: usize, running: bool
         Item::Thinking(_) | Item::Tool { .. } => {}
     }
 }
+
+/// Ô soạn tin: số dòng mặc định / tối thiểu, tối đa, chiều cao một dòng (kéo thanh nắm đổi theo bước này).
+pub const INPUT_ROWS: u32 = 3;
+const INPUT_ROWS_MAX: u32 = 40;
+const INPUT_LINE: f32 = 20.0;
 
 /// Cỡ ảnh thu nhỏ trong tin đã gửi (bản GPUI: 110×76).
 const MSG_THUMB: (f32, f32) = (110.0, 76.0);

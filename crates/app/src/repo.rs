@@ -911,6 +911,7 @@ impl RepoTab {
             center_w: self.center_w,
             editor_w: self.editor_w,
             history_h: self.history_h,
+            agent_input_rows: self.chat.input_rows,
         }
     }
 

@@ -73,6 +73,10 @@ pub struct ChatApp {
     pub msg_thumbs: thumb::Thumbs,
     /// File người dùng bấm mở trong khung chat (ảnh đã gửi): app đọc rồi mở trong trình soạn.
     pub open_requests: Vec<PathBuf>,
+    /// Số dòng ô soạn tin (kéo thanh nắm ở mép trên để đổi, bấm đúp về mặc định); nhớ theo repo.
+    pub input_rows: u32,
+    /// Đang kéo thanh nắm: (y lúc bấm, số dòng lúc bấm).
+    pub input_resize: Option<(f32, u32)>,
     /// Đoạn trích dẫn chờ gửi kèm tin nhắn kế tiếp (chuột phải lên câu trả lời của AI), hiện thành thẻ trên ô soạn.
     pub quotes: Vec<String>,
     /// Vừa trích dẫn: đưa con trỏ vào ô soạn ở khung tới.
@@ -107,6 +111,8 @@ impl ChatApp {
             sessions.push(Session::new(0, cli));
         }
         let next_id = sessions.len() as u64;
+        let input_rows = settings.repo_state.get(&repo).map_or(0, |s| s.agent_input_rows);
+        let input_rows = if input_rows == 0 { view::INPUT_ROWS } else { input_rows };
         Self {
             repo,
             settings,
@@ -133,6 +139,8 @@ impl ChatApp {
             image_error: None,
             thumbs: thumb::Thumbs::default(),
             quotes: Vec::new(),
+            input_rows,
+            input_resize: None,
             msg_thumbs: thumb::Thumbs::default(),
             open_requests: Vec::new(),
             focus_composer: false,
@@ -873,6 +881,50 @@ mod tests {
         ctx.input.keys.push(cpui::Key::Copy);
         let copied = ctx.frame(&mut target, &mut app).clipboard.unwrap_or_default();
         assert!(copied.contains("đổi tên hàm") && copied.contains("thêm test") && copied.contains("cập nhật README"), "{copied:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Kéo thanh nắm ở mép trên ô soạn: lên thì ô cao thêm, xuống thì thấp lại (tối thiểu mặc định), bấm đúp về
+    /// mặc định. Ảnh `BP_COMPOSER_SNAP` để xem bằng mắt.
+    #[test]
+    fn composer_resizes_by_dragging_its_top_edge() {
+        let dir = std::env::temp_dir().join(format!("bp-grip-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = Host(ChatApp::with_settings(dir.clone(), Settings::default()));
+        let mut target = Offscreen::new(460.0, 700.0, 1.0).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        for _ in 0..4 {
+            ctx.frame(&mut target, &mut app);
+        }
+        let mut drag = |ctx: &mut Context, app: &mut Host, from: f32, to: f32| {
+            ctx.input.pointer = Some((230.0, from));
+            (ctx.input.pressed, ctx.input.down) = (true, true);
+            ctx.frame(&mut target, app);
+            ctx.input.pressed = false;
+            ctx.input.pointer = Some((230.0, to));
+            ctx.frame(&mut target, app);
+            (ctx.input.released, ctx.input.down) = (true, false);
+            ctx.frame(&mut target, app);
+            ctx.input.released = false;
+            ctx.frame(&mut target, app);
+        };
+        // Tìm thanh nắm: dò từ dưới lên, kéo lên 100 px tới khi số dòng đổi.
+        let mut grip = None;
+        for y in (300..690).rev().step_by(2) {
+            drag(&mut ctx, &mut app, y as f32, y as f32 - 100.0);
+            if app.0.input_rows != view::INPUT_ROWS {
+                grip = Some(y as f32);
+                break;
+            }
+        }
+        let y = grip.expect("found the grip");
+        assert_eq!(app.0.input_rows, view::INPUT_ROWS + 5, "100 px up = 5 rows of 20");
+        if let Ok(out) = std::env::var("BP_COMPOSER_SNAP") {
+            snapshot::render(&mut app.0, 460.0, 700.0, true, std::path::Path::new(&out), |_| false).unwrap();
+        }
+        // Thanh nắm đã lên 100 px theo ô; kéo xuống thật xa: về tối thiểu.
+        drag(&mut ctx, &mut app, y - 100.0, y + 400.0);
+        assert_eq!(app.0.input_rows, view::INPUT_ROWS);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

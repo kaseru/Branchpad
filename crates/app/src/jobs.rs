@@ -37,13 +37,27 @@ impl Jobs {
         history_changed: bool,
         f: impl FnOnce(&Repo) -> Result<(), String> + Send + 'static,
     ) -> bool {
+        self.run_text(repo, busy, history_changed, move |r| f(r).map(|()| ok_text))
+    }
+
+    /// Như [`Jobs::run`], thông báo khi thành công do việc trả về (vd. tên file vừa tạo).
+    pub fn run_text(
+        &mut self,
+        repo: &Repo,
+        busy: String,
+        history_changed: bool,
+        f: impl FnOnce(&Repo) -> Result<String, String> + Send + 'static,
+    ) -> bool {
         if self.busy.is_some() {
             return false;
         }
         self.busy = Some(busy);
         let (repo, tx, waker) = (repo.clone(), self.tx.clone(), self.waker.clone());
         std::thread::spawn(move || {
-            let result = f(&repo);
+            let (ok_text, result) = match f(&repo) {
+                Ok(text) => (text, Ok(())),
+                Err(e) => (String::new(), Err(e)),
+            };
             let _ = tx.send(Done { ok_text, result, history_changed });
             waker.wake();
         });
@@ -57,5 +71,42 @@ impl Jobs {
             self.busy = None;
         }
         done
+    }
+}
+
+/// Đọc git ở luồng nền (lịch sử, chi tiết commit, diff…) để giao diện không đứng chờ: mỗi lần gọi một thread,
+/// kết quả gửi về kèm thông tin để bên nhận tự bỏ kết quả cũ (người dùng đã chọn cái khác).
+pub struct Loader<T> {
+    tx: Sender<T>,
+    rx: Receiver<T>,
+    waker: Option<Waker>,
+}
+
+impl<T: Send + 'static> Default for Loader<T> {
+    fn default() -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self { tx, rx, waker: None }
+    }
+}
+
+impl<T: Send + 'static> Loader<T> {
+    /// Đánh thức giao diện khi có kết quả (chưa đặt thì kết quả chờ tới khung hình sau).
+    pub fn set_waker(&mut self, waker: Waker) {
+        self.waker = Some(waker);
+    }
+
+    pub fn spawn(&self, repo: &Repo, f: impl FnOnce(&Repo) -> T + Send + 'static) {
+        let (repo, tx, waker) = (repo.clone(), self.tx.clone(), self.waker.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(f(&repo));
+            if let Some(w) = waker {
+                w.wake();
+            }
+        });
+    }
+
+    /// Các kết quả đã về từ lần trước.
+    pub fn results(&self) -> Vec<T> {
+        self.rx.try_iter().collect()
     }
 }

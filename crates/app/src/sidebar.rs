@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use branchpad_core::git::{EntryKind, RefKind, ResetMode, StatusEntry, WorkingSide};
+use branchpad_core::git::{EntryKind, RefKind, StatusEntry, WorkingSide};
 use cpui::{IconName, Key, Rect, Ui};
 
 use crate::detail::Detail;
@@ -548,6 +548,9 @@ impl RepoTab {
                             }
                             let icon = if is_head { IconName::Check } else { IconName::GitBranch };
                             let r = node_row(ui, p, ("b", &b.name), 1, icon, None, &b.name, &extra, is_head);
+                            if r.clicked() {
+                                act = Some(("reveal", b.oid.clone()));
+                            }
                             if r.double_clicked() && !is_head {
                                 act = Some(("checkout", b.name.clone()));
                             }
@@ -588,6 +591,9 @@ impl RepoTab {
                             for b in self.refs.iter().filter(|r| r.kind == RefKind::Remote && r.name.starts_with(&format!("{}/", rm.name))) {
                                 let short = b.name.split_once('/').map_or(b.name.as_str(), |(_, s)| s);
                                 let r = node_row(ui, p, ("rb", &b.name), 2, IconName::GitBranch, None, short, "", false);
+                                if r.clicked() {
+                                    act = Some(("reveal", b.oid.clone()));
+                                }
                                 if r.double_clicked() {
                                     act = Some(("track", b.name.clone()));
                                 }
@@ -612,6 +618,9 @@ impl RepoTab {
                     "tags" => {
                         for tg in self.refs.iter().filter(|r| r.kind == RefKind::Tag) {
                             let r = node_row(ui, p, ("t", &tg.name), 1, IconName::Star, None, &tg.name, "", false);
+                            if r.clicked() {
+                                act = Some(("reveal", tg.oid.clone()));
+                            }
                             ui.context_menu(&r.r).children(|ui| {
                                 if ui.menu_item(t!("sidebar.menu.checkout")).clicked() {
                                     act = Some(("checkout_tag", tg.name.clone()));
@@ -726,6 +735,8 @@ impl RepoTab {
             "stash_pop" => self.git(busy(), t!("sidebar.menu.stash_pop").into(), move |r| r.stash_pop(&name)),
             "stash_drop" => self.confirm = Some((Confirm::DropStash(name), false)),
             "open_worktree" => self.open_requests.push(PathBuf::from(name)),
+            // Bấm một lần nhánh / tag: cuộn lịch sử tới commit của nó (bản GPUI `sidebar.rs:1116`).
+            "reveal" => self.reveal_commit(&name),
             _ => {}
         }
     }
@@ -751,26 +762,6 @@ impl RepoTab {
             return;
         }
         self.confirm = Some((Confirm::CheckoutCommit(id), false));
-    }
-
-    /// Việc chọn ở menu commit (gọi từ lịch sử).
-    pub fn commit_action(&mut self, k: &str, id: String) {
-        let short: String = id.chars().take(8).collect();
-        let busy = t!("detail.loading").to_string();
-        match k {
-            "checkout" => self.confirm = Some((Confirm::CheckoutCommit(id), false)),
-            "branch" => self.prompt = Some((Prompt::NewBranch { start: Some(id) }, String::new(), false)),
-            "tag" => self.prompt = Some((Prompt::NewTag { rev: id }, String::new(), false)),
-            "cherry_pick" => self.git(busy, short, move |r| r.cherry_pick(&id)),
-            "revert" => {
-                let merge = self.history.commits.iter().find(|c| c.id == id).is_some_and(|c| c.parents.len() > 1);
-                self.git(busy, short, move |r| r.revert(&id, merge));
-            }
-            "reset_soft" => self.git(busy, short, move |r| r.reset(&id, ResetMode::Soft)),
-            "reset_mixed" => self.git(busy, short, move |r| r.reset(&id, ResetMode::Mixed)),
-            "reset_hard" => self.confirm = Some((Confirm::ResetHard(id), false)),
-            _ => {}
-        }
     }
 }
 

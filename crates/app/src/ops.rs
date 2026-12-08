@@ -25,8 +25,12 @@ impl RepoTab {
                 text = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             }
         }
+        let short = |s: &str| s.chars().take(8).collect::<String>();
         let title = match &prompt {
-            Prompt::NewBranch { .. } => t!("sidebar.prompt.new_branch").to_string(),
+            // Từ menu commit: ghi rõ commit nào (bản GPUI `commands.rs:38`).
+            Prompt::NewBranch { start: Some(id) } => t!("commands.prompt.new_branch_at", short = short(id)),
+            Prompt::NewBranch { start: None } => t!("sidebar.prompt.new_branch").to_string(),
+            Prompt::NewTag { rev } if rev != "HEAD" => t!("commands.prompt.new_tag_at", short = short(rev)),
             Prompt::NewTag { .. } => t!("sidebar.prompt.new_tag").to_string(),
             Prompt::RenameBranch { .. } => t!("sidebar.menu.rename").trim_end_matches('…').to_string(),
             Prompt::TrackRemote { .. } => t!("sidebar.menu.track").trim_end_matches('…').to_string(),
@@ -36,6 +40,7 @@ impl RepoTab {
             Prompt::Stash => t!("commands.prompt.stash_message").to_string(),
             Prompt::AddRemote => t!("sidebar.prompt.add_remote").to_string(),
             Prompt::AddWorktree => t!("sidebar.prompt.add_worktree").to_string(),
+            Prompt::Reword(_) => t!("detail.rebase.new_message").to_string(),
         };
         let mut submit = false;
         let mut cancel = false;
@@ -61,8 +66,8 @@ impl RepoTab {
         let name = text.trim().to_string();
         match prompt {
             Prompt::NewBranch { start } => {
-                let done = name.clone();
-                self.git(t!("sidebar.op.checkout").into(), done, move |r| r.create_branch(&name, start.as_deref(), true));
+                let done = t!("commands.done.create_branch", v = &name);
+                self.git(t!("commands.busy.create_branch").into(), done, move |r| r.create_branch(&name, start.as_deref(), true));
             }
             Prompt::NewTag { rev } => {
                 // "tên : lời nhắn" = tag có chú thích.
@@ -70,8 +75,8 @@ impl RepoTab {
                     Some((a, b)) => (a.trim().to_string(), Some(b.trim().to_string())),
                     None => (name.clone(), None),
                 };
-                let done = tag.clone();
-                self.git(t!("detail.loading").into(), done, move |r| r.create_tag(&tag, &rev, msg.as_deref()));
+                let done = t!("commands.done.create_tag", name = &tag);
+                self.git(t!("commands.busy.create_tag").into(), done, move |r| r.create_tag(&tag, &rev, msg.as_deref()));
             }
             Prompt::RenameBranch { old } => {
                 let done = name.clone();
@@ -121,6 +126,7 @@ impl RepoTab {
                 let done = t!("commands.done.add_worktree", target = &target);
                 self.git(t!("commands.busy.add_worktree").into(), done, move |r| r.add_worktree(&target, "HEAD", branch.as_deref()));
             }
+            Prompt::Reword(i) => self.set_reword(i, text.trim_end().to_string()),
             Prompt::Stash => {
                 self.git(t!("detail.loading").into(), "Stash".into(), move |r| r.stash_push(&name));
             }

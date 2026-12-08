@@ -11,10 +11,10 @@ use branchpad_core::git::{
 use branchpad_core::{FileTree, Settings, WatchBatch, Watcher};
 use cpui::{IconName, Ui, Waker};
 
-use crate::detail::Detail;
+use crate::detail::{Detail, Loaded};
 use crate::editor::Editor;
 use crate::history::History;
-use crate::jobs::Jobs;
+use crate::jobs::{Jobs, Loader};
 use crate::search::Search;
 use crate::style::{self, BAR_H, SM, XS};
 use crate::{t, Command};
@@ -48,6 +48,8 @@ pub enum Prompt {
     AddRemote,
     /// "đường dẫn [tên nhánh mới]".
     AddWorktree,
+    /// Lời nhắn mới cho commit thứ i của khung rebase tương tác.
+    Reword(usize),
 }
 
 /// Hộp hỏi lại trước thao tác khó hoàn tác.
@@ -83,6 +85,8 @@ pub struct RepoTab {
     pub tree: FileTree,
     pub history: History,
     pub detail: Detail,
+    /// Đọc chi tiết commit / diff ở luồng nền.
+    pub detail_loader: Loader<Loaded>,
     pub editor: Editor,
     pub search: Search,
     pub chat: ChatApp,
@@ -146,7 +150,7 @@ impl Preload {
         let mut history = History::default();
         let git = repo.is_git();
         if git {
-            history.reload(&repo);
+            history.load_now(&repo);
         }
         let bases = saved
             .get(repo.workdir())
@@ -177,7 +181,10 @@ impl RepoTab {
     /// Dựng tab từ phần đã đọc sẵn bằng [`Preload::load`] (thường ở luồng nền); ở đây chỉ còn việc nhẹ:
     /// theo dõi file, chat, trình soạn.
     pub fn from_preload(pre: Preload, settings: &Settings, waker: Waker) -> Self {
-        let Preload { repo, root, status, state: repo_state, refs, stashes, worktrees, history, bases } = pre;
+        let Preload { repo, root, status, state: repo_state, refs, stashes, worktrees, mut history, bases } = pre;
+        history.set_waker(waker.clone());
+        let mut detail_loader = Loader::default();
+        detail_loader.set_waker(waker.clone());
         let (status, status_err) = match status {
             Ok(s) => (s, None),
             Err(e) => (Status::default(), Some(e)),
@@ -212,6 +219,7 @@ impl RepoTab {
             tree,
             history,
             detail: Detail::None,
+            detail_loader,
             editor: Editor::with_auto_save(settings.auto_save),
             search: Search::default(),
             chat,
@@ -264,8 +272,7 @@ impl RepoTab {
     /// `BRANCHPAD_DEMO`: chọn commit đầu và mở README, để chụp soát các khung khi không bấm được chuột.
     pub fn demo(&mut self) {
         if let Some(id) = self.history.commits.first().map(|c| c.id.clone()) {
-            self.history.selected = Some(id.clone());
-            self.detail = Detail::commit(&self.repo, &id);
+            self.show_commit(id);
         }
         let file = std::env::var("BRANCHPAD_DEMO_FILE").unwrap_or_else(|_| "README.md".into());
         let f = self.repo.workdir().join(file);
@@ -377,6 +384,8 @@ impl RepoTab {
             self.detail.refresh_working(&self.repo);
             self.all_files.clear();
         }
+        self.history.poll(&self.repo);
+        self.poll_detail();
         for d in self.jobs.finished() {
             match d.result {
                 Ok(()) => {
@@ -503,11 +512,10 @@ impl RepoTab {
 
     // ---- Thao tác git (chạy nền) ----
 
-    /// Chạy một lệnh git ở nền; xong thì tải lại trạng thái + lịch sử.
+    /// Chạy một lệnh git ở nền; xong thì tải lại trạng thái + lịch sử. Đang có việc thì bỏ qua: thanh thông báo
+    /// đang hiện việc đó và các nút khoá trong lúc chờ.
     pub fn git(&mut self, busy: String, done: String, f: impl FnOnce(&Repo) -> branchpad_core::git::Result<()> + Send + 'static) {
-        if !self.jobs.run(&self.repo, busy, done, true, move |r| f(r).map_err(|e| e.to_string())) {
-            self.note(t!("repo.commit.busy"), false);
-        }
+        self.jobs.run(&self.repo, busy, done, true, move |r| f(r).map_err(|e| e.to_string()));
     }
 
     pub fn fetch(&mut self) {
@@ -637,11 +645,7 @@ impl RepoTab {
         }
         let amend = self.amend;
         // Lời nhắn chỉ xoá khi commit xong (hook / lỗi thì giữ để sửa lại), xem `poll`.
-        if !self.jobs.run(&self.repo, t!("repo.commit.busy").into(), t!("repo.commit.done").into(), true, move |r| {
-            r.commit(&msg, amend).map_err(|e| e.to_string())
-        }) {
-            self.note(t!("repo.commit.busy"), false);
-        }
+        self.git(t!("repo.commit.busy").into(), t!("repo.commit.done").into(), move |r| r.commit(&msg, amend));
     }
 
     pub fn checkout(&mut self, name: String) {
@@ -827,6 +831,10 @@ impl RepoTab {
         };
         let (ahead, behind) = (self.status.ahead, self.status.behind);
         let busy = self.jobs.busy.is_some();
+        // Vòng xoay trên nút của việc đang chạy (bản GPUI `mod.rs:1200`).
+        let running = |k: &str| self.jobs.busy.as_deref() == Some(k);
+        let (fetching, pulling, pushing) = (running(t!("repo.fetch.busy")), running(t!("repo.pull.busy")), running(t!("repo.push.busy")));
+        let mut patch = false;
         ui.row().w_fill().h(BAR_H).px(12).gap(4).items_center().bg(p.card.alpha(0.4)).children(|ui| {
             ui.row().px(8).py(2).gap(6).items_center().rounded_md().bg(p.bg).border(1, p.border).children(|ui| {
                 ui.icon(IconName::GitBranch).size(12).text_color(p.primary);
@@ -838,13 +846,15 @@ impl RepoTab {
                 }
             });
             ui.spacer();
+            ui.button("").icon(IconName::Search).small().ghost().tooltip(t!("repo.toolbar.quick_open_tooltip")).action(Command::QuickOpen);
             ui.button(t!("repo.toolbar.find")).icon(IconName::Search).small().ghost().tooltip("⌘⇧F").action(Command::FindInFiles);
-            ui.button("Fetch").icon(IconName::Download).small().ghost().disabled(busy).tooltip(t!("repo.toolbar.fetch_tooltip")).action(Command::Fetch);
+            ui.button("Fetch").icon(IconName::Download).small().ghost().disabled(busy).loading(fetching).tooltip(t!("repo.toolbar.fetch_tooltip")).action(Command::Fetch);
             let pull = if behind > 0 { format!("Pull ↓{behind}") } else { "Pull".into() };
-            ui.button(pull).icon(IconName::ArrowDown).small().ghost().disabled(busy).action(Command::Pull);
+            ui.button(pull).icon(IconName::ArrowDown).small().ghost().disabled(busy).loading(pulling).action(Command::Pull);
             let push = if ahead > 0 { format!("Push ↑{ahead}") } else { "Push".into() };
-            ui.button(push).icon(IconName::Upload).small().ghost().disabled(busy).action(Command::Push);
-            ui.button("Stash").icon(IconName::Archive).small().ghost().tooltip(t!("repo.toolbar.stash_tooltip")).action(Command::Stash);
+            ui.button(push).icon(IconName::Upload).small().ghost().disabled(busy).loading(pushing).action(Command::Push);
+            ui.button("Stash").icon(IconName::Archive).small().ghost().disabled(busy).tooltip(t!("repo.toolbar.stash_tooltip")).action(Command::Stash);
+            patch = ui.button("Patch…").icon(IconName::FileGit).small().ghost().disabled(busy).tooltip(t!("commands.patch.apply_prompt")).clicked();
             ui.button("").icon(IconName::Refresh).small().ghost().tooltip(t!("repo.toolbar.refresh")).action(Command::Refresh);
             if !self.editor_visible() {
                 // AI đang chạy: vòng xoay động cạnh nút (bản GPUI hiện vòng xoay trên thanh tab trình soạn).
@@ -859,6 +869,7 @@ impl RepoTab {
             ui.button("").icon(IconName::PanelRight).small().ghost().tooltip(tip).action(Command::ToggleEditor);
         });
         ui.separator();
+        self.apply_patch_dialog(ui, patch);
     }
 
     /// Banner khi đang merge / rebase / cherry-pick / revert.
@@ -875,15 +886,16 @@ impl RepoTab {
             t!("repo.banner.resolved", state = label)
         };
         let mut step = None;
+        let busy = self.jobs.busy.is_some();
         ui.row().w_fill().px(12).py(4).gap(8).items_center().bg(p.warning.alpha(0.15)).children(|ui| {
             ui.text(&text).text_size(SM).w_fill();
-            if ui.button(t!("repo.banner.continue")).small().primary().disabled(conflicts > 0).clicked() {
+            if ui.button(t!("repo.banner.continue")).small().primary().disabled(conflicts > 0 || busy).clicked() {
                 step = Some(SequenceStep::Continue);
             }
-            if self.state.can_skip() && ui.button(t!("repo.banner.skip")).small().ghost().clicked() {
+            if self.state.can_skip() && ui.button(t!("repo.banner.skip")).small().ghost().disabled(busy).clicked() {
                 step = Some(SequenceStep::Skip);
             }
-            if ui.button(t!("common.cancel")).small().danger().clicked() {
+            if ui.button(t!("common.cancel")).small().danger().disabled(busy).clicked() {
                 step = Some(SequenceStep::Abort);
             }
         });

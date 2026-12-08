@@ -10,6 +10,7 @@
   "settings.section.appearance": "THEME & COLOR SCHEME",
   "settings.section.typography": "INTERFACE TYPOGRAPHY",
   "settings.section.mono_font": "Monospace Font",
+  "settings.mono_font_desc": "Code Editor, Git Diff, Graph and Blame",
   "settings.section.editor_font": "CODE FONT & SPACING",
   "settings.section.editor_behavior": "EDITOR BEHAVIOR",
   "settings.section.agent_default": "DEFAULT ASSISTANT",

@@ -1,7 +1,7 @@
 //! Màn Cài đặt (⌘, hoặc nút bánh răng trên thanh tab), như bản GPUI: cột trái chọn mục, bên phải nội dung.
 //!
 //! - Giao diện: 7 theme, cỡ chữ giao diện, mật độ dòng.
-//! - Trình soạn: cỡ chữ code, tự lưu, giới hạn 60 khung hình / giây.
+//! - Trình soạn: cỡ chữ code, font chữ đều, tự lưu, giới hạn 60 khung hình / giây.
 //! - Trợ lý AI: CLI mặc định, đường dẫn / model từng CLI, token Claude trong Keychain, cho chạy lệnh shell.
 //!
 //! Đổi gì áp ngay (theme, cỡ chữ, AI) và được lưu vào `settings-cpui.json` cùng trạng thái app.
@@ -493,10 +493,24 @@ fn editor(ui: &mut Ui<'_>, s: &mut Settings, ch: &mut Changes) {
                 ch.editor_font = true;
             }
         });
+        // Font chữ đều (bản GPUI `settings_view.rs:585`).
+        setting_row(ui, t!("settings.section.mono_font"), t!("settings.mono_font_desc"), |ui| {
+            let mut k = style::MONO_FONTS.iter().position(|(v, _)| *v == s.mono_font).unwrap_or(0);
+            let changed = ui.segmented(&mut k).small().children(|g| {
+                for (i, (_, label)) in style::MONO_FONTS.iter().enumerate() {
+                    g.item(i, *label);
+                }
+            });
+            if changed {
+                s.mono_font = style::MONO_FONTS[k].0.to_string();
+                ch.editor_font = true;
+            }
+        });
         let p = style::pal(ui);
+        let kind = style::mono(s.editor_font_size).kind;
         ui.column().w_fill().p(12).rounded_lg().bg(p.card.alpha(0.6)).border(1, p.border).children(|ui| {
             for line in ["fn main() {", "    let client = \"Branchpad\"; // Git & editor", "    println!(\"Running with {client}\");", "}"] {
-                ui.text(line).mono().text_size(s.editor_font_size);
+                ui.text(line).font(kind).text_size(s.editor_font_size);
             }
         });
     });

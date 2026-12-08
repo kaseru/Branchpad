@@ -31,6 +31,10 @@ pub struct Workspace {
     pub tabs: Vec<RepoTab>,
     /// Tab chờ xác nhận đóng (chỉ số, đã mở hộp hỏi).
     closing: Option<(usize, bool)>,
+    /// Đang hỏi trước khi tắt app vì AI còn chạy (đã mở hộp hỏi chưa).
+    quitting: Option<bool>,
+    /// Đã đồng ý tắt dù AI còn chạy: lần hỏi đóng sau không chặn nữa.
+    quit_confirmed: bool,
     /// Repo đang chọn lúc tắt app (chọn lại sau khi mở hết).
     restore_active: Option<PathBuf>,
     /// Lần kiểm tra lưu gần nhất và nội dung đã lưu (chỉ ghi khi đổi).
@@ -64,6 +68,8 @@ impl Workspace {
             pending,
             tabs: Vec::new(),
             closing: None,
+            quitting: None,
+            quit_confirmed: false,
             active: 0,
             errors: Vec::new(),
             restore_active,
@@ -235,6 +241,42 @@ impl Workspace {
             self.close(i);
         } else if opened && !ui.is_dialog_open("close-repo") {
             self.closing = None;
+        }
+    }
+
+    /// Tên các repo có AI đang chạy (kể cả đang chờ cho phép dùng công cụ).
+    fn running_ai(&self) -> Vec<String> {
+        self.tabs.iter().filter(|t| t.ai_running() || t.ai_waiting()).map(|t| t.name().to_string()).collect()
+    }
+
+    /// Tắt app (nút đóng cửa sổ, Cmd+Q, Dock) khi AI còn chạy: hỏi trước, đồng ý thì tắt hẳn.
+    fn quit_dialog(&mut self, ui: &mut Ui<'_>) {
+        let Some(opened) = self.quitting else { return };
+        let running = self.running_ai();
+        if running.is_empty() {
+            // AI chạy xong trong lúc đang hỏi: thôi hỏi, người dùng đóng lại sẽ tắt ngay.
+            self.quitting = None;
+            ui.close_dialog("quit-ai");
+            return;
+        }
+        if !opened {
+            ui.open_dialog("quit-ai");
+            self.quitting = Some(true);
+        }
+        let dialog = ui
+            .alert_dialog("quit-ai", t!("workspace.quit_ai.title"))
+            .description(t!("workspace.quit_ai.detail", repos = running.join(", ")))
+            .confirm(t!("workspace.quit_ai.confirm"))
+            .danger();
+        if dialog.confirmed() {
+            self.quitting = None;
+            self.quit_confirmed = true;
+            // Lưu ngay (bình thường lưu cách quãng 0,5 giây) để mở lại app còn đủ repo / trạng thái.
+            self.saved_at = None;
+            self.save_state();
+            ui.quit();
+        } else if opened && !ui.is_dialog_open("quit-ai") {
+            self.quitting = None;
         }
     }
 
@@ -464,6 +506,7 @@ impl App for Workspace {
         }
         self.handle_actions(ui);
         self.close_dialog(ui);
+        self.quit_dialog(ui);
         let changes = self.settings_view.show(ui, &mut self.settings);
         self.apply_settings(ui, changes);
         let mut close_errors = false;
@@ -508,6 +551,17 @@ impl App for Workspace {
             ui.clear_badge();
         }
         let _ = widgets::DEFAULT_ROW_H;
+    }
+
+    /// Đóng cửa sổ / Cmd+Q / Dock khi AI còn chạy: chặn lại và hỏi (`quit_dialog`).
+    fn close_requested(&mut self, _window: cpui::Window) -> bool {
+        if self.quit_confirmed || self.running_ai().is_empty() {
+            return true;
+        }
+        if self.quitting.is_none() {
+            self.quitting = Some(false);
+        }
+        false
     }
 }
 

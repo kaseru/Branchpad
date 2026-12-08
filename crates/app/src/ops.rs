@@ -1,12 +1,130 @@
 //! Hộp nhập tên / hộp xác nhận cho các thao tác git và file, và Cmd+P mở file nhanh.
 
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::Arc;
+
 use branchpad_core::file_tree;
 use branchpad_core::git::ResetMode;
-use cpui::{IconName, Key, Ui};
+use cpui::{Color, IconName, Key, Ui};
 
 use crate::repo::{Confirm, Prompt, RepoTab};
-use crate::style::{self, SM, XS};
+use crate::style::{self, Pal, SM, XS};
 use crate::t;
+
+/// Số kết quả tối đa của Cmd+P.
+const QUICK_LIMIT: usize = 60;
+
+/// Đầu hộp nhập (bản GPUI `overlay.rs:25`): icon, màu, nhãn loại ("CREATE BRANCH"…) và dòng gợi ý.
+fn prompt_meta(prompt: &Prompt, p: &Pal) -> (IconName, Color, &'static str, String) {
+    let short = |s: &str| s.chars().take(8).collect::<String>();
+    match prompt {
+        Prompt::NewBranch { start } => {
+            let start = start.as_deref().map_or_else(|| "HEAD".to_string(), short);
+            (IconName::GitBranch, p.primary, t!("overlay.prompt.kind.create_branch"), t!("overlay.prompt.hint.create_branch", start = start))
+        }
+        Prompt::TrackRemote { remote_branch } => {
+            (IconName::GitBranch, p.primary, t!("overlay.prompt.kind.track_branch"), t!("overlay.prompt.hint.track_branch", remote_branch = remote_branch))
+        }
+        Prompt::RenameBranch { old } => (IconName::GitBranch, p.info, t!("overlay.prompt.kind.rename_branch"), t!("overlay.prompt.hint.rename_branch", old = old)),
+        Prompt::NewTag { rev } => {
+            let rev = if rev == "HEAD" { rev.clone() } else { short(rev) };
+            (IconName::Tag, p.warning, t!("overlay.prompt.kind.create_tag"), t!("overlay.prompt.hint.create_tag", rev = rev))
+        }
+        Prompt::AddRemote => (IconName::Globe, p.primary, t!("overlay.prompt.kind.add_remote"), t!("overlay.prompt.hint.add_remote").into()),
+        Prompt::NewFile { dir } => (IconName::FilePlus, p.success, t!("overlay.prompt.kind.new_file"), t!("overlay.prompt.hint.in_folder", dir = dir.display())),
+        Prompt::NewFolder { dir } => (IconName::FolderPlus, p.warning, t!("overlay.prompt.kind.new_folder"), t!("overlay.prompt.hint.in_folder", dir = dir.display())),
+        Prompt::RenameFile { path } => (IconName::Edit, p.info, t!("overlay.prompt.kind.rename_file"), t!("overlay.prompt.hint.rename_file", path = path.display())),
+        Prompt::Stash => (IconName::Archive, p.info, t!("overlay.prompt.kind.stash"), t!("overlay.prompt.hint.stash").into()),
+        Prompt::AddWorktree => (IconName::Folders, p.info, t!("overlay.prompt.kind.add_worktree"), t!("overlay.prompt.hint.add_worktree").into()),
+        // Đổi lời nhắn một commit trong màn rebase tương tác.
+        Prompt::Reword(_) => (IconName::Edit, p.info, t!("detail.rebase.new_message"), String::new()),
+    }
+}
+
+/// Chữ gõ ở Cmd+P là đường dẫn tới một file có thật? `~/` = thư mục nhà, tương đối thì tính từ `root`; nhận đuôi
+/// `:dòng` hoặc `:dòng:cột` (bản GPUI `overlay.rs:140`).
+pub fn direct_path(query: &str, root: &Path) -> Option<(PathBuf, Option<usize>)> {
+    let q = query.trim().trim_matches(|c| c == '"' || c == '\'');
+    if q.is_empty() {
+        return None;
+    }
+    // (đường dẫn, dòng): thử nguyên chuỗi, rồi bỏ `:dòng`, rồi bỏ `:dòng:cột`.
+    let mut candidates = vec![(q, None)];
+    if let Some((path, line)) = q.rsplit_once(':') {
+        if let Ok(line) = line.parse::<usize>() {
+            candidates.push((path, Some(line)));
+        }
+        if let Some((path, l)) = path.rsplit_once(':').filter(|_| line.parse::<usize>().is_ok()) {
+            if let Ok(l) = l.parse::<usize>() {
+                candidates.push((path, Some(l)));
+            }
+        }
+    }
+    candidates.into_iter().find_map(|(p, line)| {
+        let path = if let Some(rest) = p.strip_prefix("~/") {
+            PathBuf::from(std::env::var_os("HOME")?).join(rest)
+        } else if Path::new(p).is_absolute() {
+            PathBuf::from(p)
+        } else {
+            root.join(p)
+        };
+        path.is_file().then_some((path, line))
+    })
+}
+
+/// Danh sách file cho Cmd+P: nạp ở luồng nền, kết quả khớp mờ chỉ tính lại khi chữ gõ đổi.
+#[derive(Default)]
+pub struct QuickFiles {
+    files: Arc<Vec<String>>,
+    /// Danh sách đang dùng còn đúng (file trên đĩa đổi thì nạp lại, vẫn dùng danh sách cũ trong lúc chờ).
+    fresh: bool,
+    loading: Option<Receiver<Vec<String>>>,
+    /// (chữ gõ, kết quả khớp mờ, đường dẫn gõ thẳng).
+    cache: Option<(String, Vec<usize>, Option<(PathBuf, Option<usize>)>)>,
+}
+
+impl QuickFiles {
+    /// File trên đĩa đổi: lần mở / khung hình tới nạp lại danh sách.
+    pub fn invalidate(&mut self) {
+        self.fresh = false;
+    }
+
+    /// Đang nạp danh sách ở luồng nền.
+    #[cfg(test)]
+    pub fn loading(&self) -> bool {
+        self.loading.is_some()
+    }
+
+    /// Nạp danh sách ở luồng nền nếu cần; nhận kết quả đã xong.
+    fn poll(&mut self, ui: &Ui<'_>, repo: &branchpad_core::git::Repo) {
+        if let Some(files) = self.loading.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.files = Arc::new(files);
+            self.loading = None;
+            self.cache = None;
+        }
+        if !self.fresh && self.loading.is_none() {
+            self.fresh = true;
+            let (tx, rx) = mpsc::channel();
+            let (repo, waker) = (repo.clone(), ui.waker());
+            std::thread::spawn(move || {
+                let _ = tx.send(repo.list_files().unwrap_or_default());
+                waker.wake();
+            });
+            self.loading = Some(rx);
+        }
+    }
+
+    /// Kết quả cho `query` (tính lại khi chữ gõ hoặc danh sách đổi).
+    fn hits(&mut self, query: &str, root: &Path) -> (&[usize], Option<&(PathBuf, Option<usize>)>) {
+        if self.cache.as_ref().is_none_or(|(q, ..)| q != query) {
+            let hits = branchpad_core::fuzzy_filter(query, &self.files, QUICK_LIMIT);
+            self.cache = Some((query.to_string(), hits, direct_path(query, root)));
+        }
+        let (_, hits, direct) = self.cache.as_ref().expect("vừa tính");
+        (hits, direct.as_ref())
+    }
+}
 
 impl RepoTab {
     pub fn dialogs(&mut self, ui: &mut Ui<'_>) {
@@ -26,31 +144,41 @@ impl RepoTab {
             }
         }
         let short = |s: &str| s.chars().take(8).collect::<String>();
+        // Tiêu đề như bản GPUI (`commands.rs`): nói rõ đang hỏi gì.
         let title = match &prompt {
-            // Từ menu commit: ghi rõ commit nào (bản GPUI `commands.rs:38`).
             Prompt::NewBranch { start: Some(id) } => t!("commands.prompt.new_branch_at", short = short(id)),
             Prompt::NewBranch { start: None } => t!("sidebar.prompt.new_branch").to_string(),
             Prompt::NewTag { rev } if rev != "HEAD" => t!("commands.prompt.new_tag_at", short = short(rev)),
             Prompt::NewTag { .. } => t!("sidebar.prompt.new_tag").to_string(),
-            Prompt::RenameBranch { .. } => t!("sidebar.menu.rename").trim_end_matches('…').to_string(),
-            Prompt::TrackRemote { .. } => t!("sidebar.menu.track").trim_end_matches('…').to_string(),
-            Prompt::NewFile { .. } => t!("sidebar.prompt.new_file").to_string(),
-            Prompt::NewFolder { .. } => t!("sidebar.prompt.new_folder").to_string(),
-            Prompt::RenameFile { .. } => t!("sidebar.menu.rename").trim_end_matches('…').to_string(),
+            Prompt::RenameBranch { .. } | Prompt::RenameFile { .. } => t!("commands.prompt.new_name").to_string(),
+            Prompt::TrackRemote { remote_branch } => t!("commands.prompt.track_branch", name = remote_branch),
+            Prompt::NewFile { .. } => t!("commands.prompt.new_file").to_string(),
+            Prompt::NewFolder { .. } => t!("commands.prompt.new_folder").to_string(),
             Prompt::Stash => t!("commands.prompt.stash_message").to_string(),
             Prompt::AddRemote => t!("sidebar.prompt.add_remote").to_string(),
             Prompt::AddWorktree => t!("sidebar.prompt.add_worktree").to_string(),
             Prompt::Reword(_) => t!("detail.rebase.new_message").to_string(),
         };
+        let p = style::pal(ui);
+        let (icon, color, kind, hint) = prompt_meta(&prompt, &p);
         let mut submit = false;
         let mut cancel = false;
-        ui.dialog("prompt").title(&title).children(|ui| {
-            ui.column().w(440).gap(12).children(|ui| {
-                submit |= ui.text_input(&mut text).autofocus().submitted();
+        ui.dialog("prompt").title(&title).width(480.0).children(|ui| {
+            ui.column().w_fill().gap(12).children(|ui| {
+                ui.row().w_fill().p(10).gap(12).items_center().rounded_lg().bg(p.card).border(1, p.border).children(|ui| {
+                    ui.column().size(40, 40).rounded_lg().bg(color.alpha(0.18)).border(1, color.alpha(0.45)).items_center().justify_center().children(|ui| {
+                        ui.icon(icon).size(20).text_color(color);
+                    });
+                    ui.column().w_fill().gap(2).children(|ui| {
+                        ui.text(kind).text_size(XS).font_bold().text_color(color);
+                        ui.text(&hint).text_size(XS).muted();
+                    });
+                });
+                submit |= ui.text_input(&mut text).w_fill().autofocus().submitted();
                 ui.row().w_fill().gap(8).children(|ui| {
                     ui.spacer();
-                    cancel = ui.button(t!("common.cancel")).clicked();
-                    submit |= ui.button("OK").primary().disabled(text.trim().is_empty() && !matches!(prompt, Prompt::Stash)).clicked();
+                    cancel = ui.button(t!("overlay.cancel")).clicked();
+                    submit |= ui.button(t!("overlay.ok")).primary().disabled(text.trim().is_empty() && !matches!(prompt, Prompt::Stash)).clicked();
                 });
             });
         });
@@ -64,10 +192,11 @@ impl RepoTab {
         }
         ui.close_dialog("prompt");
         let name = text.trim().to_string();
+        let busy = |k: &'static str| crate::i18n::tr(k).to_string();
         match prompt {
             Prompt::NewBranch { start } => {
                 let done = t!("commands.done.create_branch", v = &name);
-                self.git(t!("commands.busy.create_branch").into(), done, move |r| r.create_branch(&name, start.as_deref(), true));
+                self.git(busy("commands.busy.create_branch"), done, move |r| r.create_branch(&name, start.as_deref(), true));
             }
             Prompt::NewTag { rev } => {
                 // "tên : lời nhắn" = tag có chú thích.
@@ -76,32 +205,31 @@ impl RepoTab {
                     None => (name.clone(), None),
                 };
                 let done = t!("commands.done.create_tag", name = &tag);
-                self.git(t!("commands.busy.create_tag").into(), done, move |r| r.create_tag(&tag, &rev, msg.as_deref()));
+                self.git(busy("commands.busy.create_tag"), done, move |r| r.create_tag(&tag, &rev, msg.as_deref()));
             }
             Prompt::RenameBranch { old } => {
-                let done = name.clone();
-                self.git(t!("detail.loading").into(), done, move |r| r.rename_branch(&old, &name));
+                self.git(busy("commands.busy.rename_branch"), busy("commands.done.rename_branch"), move |r| r.rename_branch(&old, &name));
             }
             Prompt::TrackRemote { remote_branch } => {
-                let done = name.clone();
-                self.git(t!("sidebar.op.checkout").into(), done, move |r| r.track_remote_branch(&remote_branch, &name));
+                let done = t!("commands.done.track_branch", v = &name, remote_branch = &remote_branch);
+                self.git(busy("commands.busy.create_branch"), done, move |r| r.track_remote_branch(&remote_branch, &name));
             }
             Prompt::NewFile { dir } => match file_tree::create_file(&dir, &name) {
                 Ok(p) => {
                     self.tree.refresh_all(&self.repo);
                     self.open_in_editor(&p);
                 }
-                Err(e) => self.note(e.to_string(), true),
+                Err(e) => self.note(t!("commands.error.create_file", error = e), true),
             },
             Prompt::NewFolder { dir } => {
                 if let Err(e) = file_tree::create_dir(&dir, &name) {
-                    self.note(e.to_string(), true);
+                    self.note(t!("commands.error.create_folder", error = e), true);
                 }
                 self.tree.refresh_all(&self.repo);
             }
             Prompt::RenameFile { path } => {
                 if let Err(e) = file_tree::rename(&path, &name) {
-                    self.note(e.to_string(), true);
+                    self.note(t!("commands.error.rename", error = e), true);
                 }
                 self.tree.refresh_all(&self.repo);
             }
@@ -111,7 +239,7 @@ impl RepoTab {
                     return;
                 };
                 let done = t!("commands.done.add_remote", name = &rname);
-                self.git(t!("commands.busy.add_remote").into(), done, move |r| {
+                self.git(busy("commands.busy.add_remote"), done, move |r| {
                     r.add_remote(&rname, &url)?;
                     r.fetch_remote(&rname)
                 });
@@ -121,14 +249,14 @@ impl RepoTab {
                 let path = parts.next().unwrap_or_default().to_string();
                 let branch = parts.next().map(str::to_string);
                 let base = self.repo.workdir().to_path_buf();
-                let abs = if std::path::Path::new(&path).is_absolute() { std::path::PathBuf::from(&path) } else { base.join(&path) };
+                let abs = if Path::new(&path).is_absolute() { PathBuf::from(&path) } else { base.join(&path) };
                 let target = abs.display().to_string();
                 let done = t!("commands.done.add_worktree", target = &target);
-                self.git(t!("commands.busy.add_worktree").into(), done, move |r| r.add_worktree(&target, "HEAD", branch.as_deref()));
+                self.git(busy("commands.busy.add_worktree"), done, move |r| r.add_worktree(&target, "HEAD", branch.as_deref()));
             }
             Prompt::Reword(i) => self.set_reword(i, text.trim_end().to_string()),
             Prompt::Stash => {
-                self.git(t!("detail.loading").into(), "Stash".into(), move |r| r.stash_push(&name));
+                self.git(busy("commands.busy.stash"), busy("commands.done.stash"), move |r| r.stash_push(&name));
             }
         }
     }
@@ -161,6 +289,10 @@ impl RepoTab {
                     true,
                 )
             }
+            // "Xoá cả trên remote" chỉ có khi repo có remote (bản GPUI `commands.rs:212`).
+            Confirm::DeleteTag(n) if self.remotes.is_empty() => {
+                (t!("commands.delete_tag.title", name = n), t!("commands.delete_tag.detail").into(), t!("commands.delete_tag.local").into(), None, true)
+            }
             Confirm::DeleteTag(n) => (
                 t!("commands.delete_tag.title", name = n),
                 t!("commands.delete_tag.detail").into(),
@@ -168,7 +300,13 @@ impl RepoTab {
                 Some(t!("commands.delete_tag.local").into()),
                 true,
             ),
-            Confirm::DropStash(n) => (format!("{n}?"), t!("commands.stash_drop.detail").into(), t!("commands.stash_drop.ok").into(), None, true),
+            Confirm::DropStash(n) => (
+                t!("commands.delete_named.title", name = n),
+                t!("commands.stash_drop.detail").into(),
+                t!("commands.stash_drop.ok").into(),
+                None,
+                true,
+            ),
             Confirm::ResetHard(id) => (
                 t!("commands.reset_hard.title", short = short(id)),
                 t!("commands.reset_hard.detail").into(),
@@ -298,7 +436,7 @@ impl RepoTab {
                 });
             }
             Confirm::DeleteTag(n) => {
-                // Nút chính: xoá cả ở máy và trên remote mặc định; nút phụ: chỉ ở máy.
+                // Nút chính: xoá cả ở máy và trên remote mặc định (không có remote thì chỉ ở máy); nút phụ: chỉ ở máy.
                 let remote = self.default_remote();
                 self.git(busy("commands.busy.delete_tag"), t!("commands.done.delete_tag").into(), move |r| {
                     r.delete_tag(&n)?;
@@ -308,7 +446,10 @@ impl RepoTab {
                     }
                 });
             }
-            Confirm::DropStash(n) => self.git(busy("commands.busy.stash_drop"), t!("commands.done.stash_drop").into(), move |r| r.stash_drop(&n)),
+            Confirm::DropStash(n) => {
+                self.forget_stash_detail(&n);
+                self.git(busy("commands.busy.stash_drop"), t!("commands.done.stash_drop").into(), move |r| r.stash_drop(&n))
+            }
             Confirm::ResetHard(id) => self.git(busy("commands.busy.reset"), t!("commands.done.reset_hard").into(), move |r| r.reset(&id, ResetMode::Hard)),
             Confirm::Trash(p) => {
                 if let Err(e) = file_tree::delete(&p) {
@@ -355,23 +496,24 @@ impl RepoTab {
         }
     }
 
-    /// Cmd+P: tìm file theo tên (khớp mờ), Enter mở file đầu tiên.
+    /// Cmd+P: tìm file theo tên (khớp mờ), hoặc gõ thẳng đường dẫn (tuyệt đối, `~/`, tương đối, kèm `:dòng`) để mở
+    /// cả file ngoài repo. Enter mở dòng đang chọn.
     pub fn quick_open(&mut self, ui: &mut Ui<'_>) {
         let Some((mut query, opened)) = self.quick.take() else { return };
         if !opened {
             ui.open_dialog("quick");
-            if self.all_files.is_empty() {
-                self.all_files = self.repo.list_files().unwrap_or_default();
-            }
-        }
-        let p = style::pal(ui);
-        let hits = branchpad_core::fuzzy_filter(&query, &self.all_files, 60);
-        let mut open = None;
-        let mut enter = false;
-        let n = hits.len();
-        if !opened {
             self.quick_sel = 0;
         }
+        self.quick_files.poll(ui, &self.repo);
+        let p = style::pal(ui);
+        let root = self.repo.workdir().to_path_buf();
+        let loading = self.quick_files.loading.is_some() && self.quick_files.files.is_empty();
+        let files = Arc::clone(&self.quick_files.files);
+        let (hits, direct) = self.quick_files.hits(&query, &root);
+        let (hits, mut direct) = (hits.to_vec(), direct.cloned());
+        let mut open: Option<(PathBuf, Option<usize>)> = None;
+        let mut enter = false;
+        let n = hits.len();
         self.quick_sel = self.quick_sel.min(n.saturating_sub(1));
         let mut sel = self.quick_sel;
         let mut moved = false;
@@ -399,8 +541,35 @@ impl RepoTab {
                     }
                 }
                 ui.scroll().w_fill().max_h(380).gap(1).children(|ui| {
+                    // Đường dẫn gõ thẳng tới một file có thật: dòng "Open file …" đầu danh sách.
+                    if let Some((path, line)) = &direct {
+                        let label = match line {
+                            Some(l) => format!("{}:{l}", path.display()),
+                            None => path.display().to_string(),
+                        };
+                        let r = crate::widgets::row(ui, "quick-direct", style::ROW_H + 3.0, n == 0, &p, |pt, _| {
+                            let (w, h) = pt.size();
+                            let (fg, muted) = crate::widgets::row_colors(&p, n == 0);
+                            crate::widgets::icon_v(pt, IconName::File, 8.0, h, 16.0, p.primary);
+                            let f = crate::widgets::font().weight(cpui::FontWeight::MEDIUM);
+                            let open_label = t!("overlay.quick_open.open_path");
+                            crate::widgets::text_v(pt, f, 32.0, h, open_label, fg);
+                            let nx = 32.0 + pt.measure(f, open_label) + 10.0;
+                            let l = crate::widgets::fit(pt, crate::widgets::font_xs(), &label, w - nx - 8.0);
+                            crate::widgets::text_v(pt, crate::widgets::font_xs(), nx, h, &l, muted);
+                        });
+                        if r.clicked() {
+                            open = Some((path.clone(), *line));
+                        }
+                    }
+                    if loading {
+                        ui.row().w_fill().p(8).gap(8).items_center().children(|ui| {
+                            ui.spinner().size(14);
+                            ui.text(t!("detail.loading")).text_size(SM).muted();
+                        });
+                    }
                     for (k, &i) in hits.iter().enumerate() {
-                        let path = &self.all_files[i];
+                        let path = &files[i];
                         let (name, dir) = crate::sidebar::split_path(path);
                         let (icon, color) = style::file_icon(name);
                         let picked = k == sel;
@@ -417,21 +586,24 @@ impl RepoTab {
                             ui.scroll_into_view(&r.r);
                         }
                         if r.clicked() {
-                            open = Some(path.clone());
+                            open = Some((root.join(path), None));
                         }
                     }
                 });
             });
         });
-        let _ = SM;
         self.quick_sel = sel;
-        if enter {
-            open = open.or_else(|| hits.get(sel).map(|&i| self.all_files[i].clone()));
+        if enter && open.is_none() {
+            // Đường dẫn gõ thẳng được ưu tiên khi bắt đầu bằng `/` hoặc `~`, hoặc khi không có kết quả nào.
+            let explicit = matches!(query.trim().chars().next(), Some('/' | '~'));
+            open = match direct.take() {
+                Some(d) if explicit || hits.is_empty() => Some(d),
+                _ => hits.get(sel).map(|&i| (root.join(&files[i]), None)),
+            };
         }
-        if let Some(path) = open {
+        if let Some((path, line)) = open {
             ui.close_dialog("quick");
-            let abs = self.repo.workdir().join(path);
-            self.open_in_editor(&abs);
+            self.open_quick(&path, line);
             return;
         }
         if ui.key_pressed(Key::Escape) || (opened && !ui.is_dialog_open("quick")) {
@@ -439,5 +611,48 @@ impl RepoTab {
             return;
         }
         self.quick = Some((query, true));
+    }
+
+    /// Mở file chọn ở Cmd+P: file trong repo thì mở các thư mục cha ở cây file để thấy nó (bản GPUI
+    /// `overlay.rs:394`), có dòng thì nhảy tới dòng đó.
+    fn open_quick(&mut self, path: &Path, line: Option<usize>) {
+        if path.starts_with(self.repo.workdir()) {
+            if let Err(e) = self.tree.reveal(&self.repo, path) {
+                self.note(t!("sidebar.error.open_folder", e = e), true);
+            }
+        }
+        self.open_in_editor(path);
+        if let Some(line) = line {
+            self.editor.goto_line(line);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::direct_path;
+
+    /// Cmd+P nhận đường dẫn tuyệt đối, tương đối với repo, `~/`, kèm `:dòng` / `:dòng:cột`.
+    #[test]
+    fn direct_paths() {
+        let dir = std::env::temp_dir().join(format!("bp-qo-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/a.rs"), "x").unwrap();
+        let abs = dir.join("src/a.rs");
+        assert_eq!(direct_path(&abs.display().to_string(), &dir), Some((abs.clone(), None)));
+        assert_eq!(direct_path(&format!("{}:7", abs.display()), &dir), Some((abs.clone(), Some(7))));
+        assert_eq!(direct_path("src/a.rs:12", &dir), Some((abs.clone(), Some(12))));
+        assert_eq!(direct_path("src/a.rs:12:3", &dir), Some((abs.clone(), Some(12))));
+        assert_eq!(direct_path(" 'src/a.rs' ", &dir), Some((abs.clone(), None)));
+        assert_eq!(direct_path("src", &dir), None, "thư mục không phải file");
+        assert_eq!(direct_path("nope.rs", &dir), None);
+        assert_eq!(direct_path("", &dir), None);
+        if let Some(home) = std::env::var_os("HOME") {
+            let home = std::path::PathBuf::from(home);
+            if let Ok(rel) = abs.strip_prefix(&home) {
+                assert_eq!(direct_path(&format!("~/{}", rel.display()), &dir), Some((abs.clone(), None)));
+            }
+        }
+        std::fs::remove_dir_all(dir).ok();
     }
 }

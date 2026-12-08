@@ -426,6 +426,7 @@ dependencies = [
  "branchpad-core",
  "cpui",
  "gif",
+ "regex",
  "resvg",
  "serde_json",
  "tree-sitter",

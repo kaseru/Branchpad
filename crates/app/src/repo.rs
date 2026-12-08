@@ -6,7 +6,7 @@ use std::sync::mpsc::{self, Receiver};
 
 use branchpad_chat::{ChatApp, Request};
 use branchpad_core::git::{
-    EntryKind, GitRef, PullMode, Repo, RepoState, SequenceStep, StashEntry, Status, StatusIndex, WorkingSide,
+    EntryKind, GitRef, PullMode, Remote, Repo, RepoState, SequenceStep, StashEntry, Status, StatusIndex, WorkingSide,
 };
 use branchpad_core::{FileTree, Settings, WatchBatch, Watcher};
 use cpui::{IconName, Ui, Waker};
@@ -80,6 +80,8 @@ pub struct RepoTab {
     pub index: StatusIndex,
     pub state: RepoState,
     pub refs: Vec<GitRef>,
+    /// Remote của repo (đọc cùng lúc với nhánh, không chạy `git remote` mỗi khung hình).
+    pub remotes: Vec<Remote>,
     pub stashes: Vec<StashEntry>,
     pub worktrees: Vec<branchpad_core::git::Worktree>,
     pub tree: FileTree,
@@ -112,7 +114,8 @@ pub struct RepoTab {
     pub confirm: Option<(Confirm, bool)>,
     /// Cmd+P: (chữ tìm, đã mở hộp).
     pub quick: Option<(String, bool)>,
-    pub all_files: Vec<String>,
+    /// Danh sách file cho Cmd+P (nạp ở luồng nền).
+    pub quick_files: crate::ops::QuickFiles,
     /// Dòng đang chọn trong Cmd+P (↑ / ↓).
     pub quick_sel: usize,
     /// Repo cần mở thành tab mới (worktree).
@@ -124,6 +127,8 @@ pub struct RepoTab {
     pub unread: Option<bool>,
     /// Section đang thu gọn ở tab Git.
     pub collapsed: std::collections::BTreeSet<&'static str>,
+    /// Thư mục nhánh / remote ở tab Git người dùng đã mở (`true`) hoặc đóng (`false`); chưa có thì theo mặc định.
+    pub ref_open: std::collections::BTreeMap<String, bool>,
 }
 
 /// Phần nặng khi mở repo (các lệnh `git`, đọc thư mục gốc, nội dung HEAD của file đang mở), chạy được ở
@@ -135,6 +140,7 @@ pub struct Preload {
     status: Result<Status, String>,
     state: RepoState,
     refs: Vec<GitRef>,
+    remotes: Vec<Remote>,
     stashes: Vec<StashEntry>,
     worktrees: Vec<branchpad_core::git::Worktree>,
     history: History,
@@ -160,6 +166,7 @@ impl Preload {
             status: if git { repo.status().map_err(|e| e.to_string()) } else { Ok(Status::default()) },
             state: repo.state(),
             refs: if git { repo.refs().unwrap_or_default() } else { Vec::new() },
+            remotes: if git { repo.remotes().unwrap_or_default() } else { Vec::new() },
             stashes: if git { repo.stashes().unwrap_or_default() } else { Vec::new() },
             worktrees: if git { repo.worktrees().unwrap_or_default() } else { Vec::new() },
             root,
@@ -181,7 +188,7 @@ impl RepoTab {
     /// Dựng tab từ phần đã đọc sẵn bằng [`Preload::load`] (thường ở luồng nền); ở đây chỉ còn việc nhẹ:
     /// theo dõi file, chat, trình soạn.
     pub fn from_preload(pre: Preload, settings: &Settings, waker: Waker) -> Self {
-        let Preload { repo, root, status, state: repo_state, refs, stashes, worktrees, mut history, bases } = pre;
+        let Preload { repo, root, status, state: repo_state, refs, remotes, stashes, worktrees, mut history, bases } = pre;
         history.set_waker(waker.clone());
         let mut detail_loader = Loader::default();
         detail_loader.set_waker(waker.clone());
@@ -214,6 +221,7 @@ impl RepoTab {
             status,
             state: repo_state,
             refs,
+            remotes,
             stashes,
             worktrees,
             tree,
@@ -247,13 +255,14 @@ impl RepoTab {
             prompt: None,
             confirm: None,
             quick: None,
-            all_files: Vec::new(),
+            quick_files: Default::default(),
             quick_sel: 0,
             open_requests: Vec::new(),
             unread: None,
             change_sel: std::collections::BTreeSet::new(),
             change_anchor: None,
             collapsed,
+            ref_open: std::collections::BTreeMap::new(),
             repo,
         };
         if let Some(e) = status_err {
@@ -293,7 +302,7 @@ impl RepoTab {
             Ok("search") => {
                 self.side = SideTab::Search;
                 self.search.query = "RepoTab".into();
-                self.search.run(&self.repo);
+                self.search.request();
             }
             _ => {}
         }
@@ -358,6 +367,7 @@ impl RepoTab {
         }
         self.state = self.repo.state();
         self.refs = self.repo.refs().unwrap_or_default();
+        self.remotes = self.repo.remotes().unwrap_or_default();
         self.stashes = self.repo.stashes().unwrap_or_default();
         self.worktrees = self.repo.worktrees().unwrap_or_default();
     }
@@ -382,7 +392,7 @@ impl RepoTab {
                 self.refresh_editor_bases();
             }
             self.detail.refresh_working(&self.repo);
-            self.all_files.clear();
+            self.quick_files.invalidate();
         }
         self.history.poll(&self.repo);
         self.poll_detail();
@@ -441,6 +451,9 @@ impl RepoTab {
         }
         if ui.action(Command::UnstageAll) {
             self.unstage_all();
+        }
+        if ui.action(Command::DiscardSelected) && self.repo.is_git() {
+            self.discard_selected();
         }
         if ui.action(Command::ToggleEditor) {
             if self.center_visible() {
@@ -551,7 +564,7 @@ impl RepoTab {
 
     /// Remote mặc định: remote của upstream nhánh hiện tại, rồi `origin`, rồi remote đầu tiên.
     pub fn default_remote(&self) -> Option<String> {
-        let remotes = self.repo.remotes().unwrap_or_default();
+        let remotes = &self.remotes;
         self.status
             .upstream
             .as_deref()
@@ -567,11 +580,11 @@ impl RepoTab {
             self.note(t!("repo.push.detached"), true);
             return;
         };
-        let remotes = self.repo.remotes().unwrap_or_default();
+        // Nhánh chưa có upstream: đẩy lên remote mặc định (origin trước), như bản GPUI `mod.rs:916`.
         let (remote, remote_branch, set_upstream) = match self.status.upstream.as_deref().and_then(|u| u.split_once('/')) {
             Some((r, b)) => (r.to_string(), b.to_string(), false),
-            None => match remotes.first() {
-                Some(r) => (r.name.clone(), branch.clone(), true),
+            None => match self.default_remote() {
+                Some(r) => (r, branch.clone(), true),
                 None => {
                     self.note(t!("repo.push.no_remote"), true);
                     return;
@@ -649,8 +662,8 @@ impl RepoTab {
     }
 
     pub fn checkout(&mut self, name: String) {
-        let done = name.clone();
-        self.git(t!("sidebar.op.checkout").into(), done, move |r| r.checkout(&name));
+        let done = t!("commands.done.checkout", name = &name);
+        self.git(t!("commands.busy.checkout").into(), done, move |r| r.checkout(&name));
     }
 
     /// "View diff" trên thẻ file của panel AI: diff thư mục làm việc của file ở khung chi tiết, chọn file ở tab

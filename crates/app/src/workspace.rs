@@ -435,6 +435,9 @@ impl Workspace {
         if ch.frame_rate {
             cpui::set_max_frame_rate(s.limit_frame_rate.then_some(60.0));
         }
+        if ch.density {
+            style::set_row_h(s.row_height);
+        }
         for tab in &mut self.tabs {
             if ch.auto_save {
                 tab.editor.auto_save = s.auto_save;
@@ -608,9 +611,7 @@ mod tests {
         let mut ctx = Context::new(Theme::dark());
         ctx.frame(&mut target, &mut app);
         app.tabs[0].quick = Some((String::new(), false));
-        for _ in 0..3 {
-            ctx.frame(&mut target, &mut app);
-        }
+        wait_quick_files(&mut ctx, &mut target, &mut app);
         let press = |ctx: &mut Context, k: Key, name: &str| {
             ctx.input.shortcuts.push(cpui::Shortcut::parse(name).unwrap());
             ctx.input.push_key(k);
@@ -646,9 +647,7 @@ mod tests {
         let mut ctx = Context::new(Theme::dark());
         ctx.frame(&mut target, &mut app);
         app.tabs[0].quick = Some(("a".into(), false));
-        for _ in 0..3 {
-            ctx.frame(&mut target, &mut app);
-        }
+        wait_quick_files(&mut ctx, &mut target, &mut app);
         for _ in 0..2 {
             ctx.input.push_key(Key::Down);
             ctx.frame(&mut target, &mut app);
@@ -660,6 +659,135 @@ mod tests {
         ctx.frame(&mut target, &mut app);
         let opened = app.tabs[0].editor.active_path().map(|p| p.file_name().unwrap().to_string_lossy().into_owned());
         assert_eq!(opened.as_deref(), Some("a3.rs"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Chờ Cmd+P nạp xong danh sách file ở luồng nền.
+    fn wait_quick_files(ctx: &mut Context, target: &mut Offscreen, app: &mut Workspace) {
+        let start = std::time::Instant::now();
+        ctx.frame(target, app);
+        while app.tabs[0].quick_files.loading() && start.elapsed() < std::time::Duration::from_secs(20) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            ctx.frame(target, app);
+        }
+        ctx.frame(target, app);
+    }
+
+    /// Cmd+P: gõ đường dẫn kèm `:dòng` mở đúng file (kể cả ngoài repo) và mở các thư mục cha ở cây file.
+    #[test]
+    fn quick_open_typed_path() {
+        let base = std::env::temp_dir().join(format!("bp-quick3-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join("repo");
+        std::fs::create_dir_all(dir.join("src/deep")).unwrap();
+        std::process::Command::new("git").arg("-C").arg(&dir).args(["init", "-q"]).output().unwrap();
+        std::fs::write(dir.join("src/deep/a.rs"), "1\n2\n3\n4\n").unwrap();
+        std::fs::write(base.join("outside.txt"), "x\n").unwrap();
+        let mut app = Workspace::new(Settings::default(), vec![dir.clone()]);
+        let mut target = Offscreen::new(1440.0, 900.0, 1.0).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        ctx.frame(&mut target, &mut app);
+        let dir = app.tabs[0].workdir().to_path_buf();
+        for (query, want) in [("src/deep/a.rs:3", dir.join("src/deep/a.rs")), (&*format!("{}", base.canonicalize().unwrap().join("outside.txt").display()), base.canonicalize().unwrap().join("outside.txt"))] {
+            app.tabs[0].quick = Some((query.to_string(), false));
+            wait_quick_files(&mut ctx, &mut target, &mut app);
+            ctx.input.push_key(Key::Enter);
+            ctx.frame(&mut target, &mut app);
+            ctx.frame(&mut target, &mut app);
+            assert_eq!(app.tabs[0].editor.active_path(), Some(want.as_path()), "{query}");
+        }
+        assert!(app.tabs[0].tree.is_expanded(&dir.join("src/deep")), "thư mục cha mở ra ở cây file");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// ⌘A ở tab Thay đổi chỉ chọn hết nửa đang chọn (bản GPUI `keys.rs:93`): Space không vừa stage vừa bỏ stage.
+    #[test]
+    fn select_all_changes_stays_in_one_half() {
+        let dir = std::env::temp_dir().join(format!("bp-selall-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| std::process::Command::new("git").arg("-C").arg(&dir).args(args).output().unwrap();
+        git(&["init", "-q"]);
+        for f in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(dir.join(f), "x").unwrap();
+        }
+        git(&["add", "c.txt"]);
+        let mut app = Workspace::new(Settings::default(), vec![dir.clone()]);
+        let mut target = Offscreen::new(1440.0, 900.0, 1.0).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        ctx.frame(&mut target, &mut app);
+        let tab = &mut app.tabs[0];
+        tab.switch_side(crate::repo::SideTab::Changes);
+        let staged = branchpad_core::git::WorkingSide::Staged as u8;
+        let mut press_all = |ctx: &mut Context, app: &mut Workspace| {
+            ctx.input.shortcuts.push(cpui::Shortcut::parse("mod-a").unwrap());
+            ctx.input.push_key(Key::SelectAll);
+            ctx.frame(&mut target, app);
+            ctx.frame(&mut target, app);
+        };
+        // Đang chọn file đã stage: ⌘A chỉ chọn nửa Staged.
+        app.tabs[0].change_anchor = Some(("c.txt".into(), staged));
+        press_all(&mut ctx, &mut app);
+        let sel: Vec<(String, u8)> = app.tabs[0].change_sel.iter().cloned().collect();
+        assert_eq!(sel, [("c.txt".to_string(), staged)]);
+        // Đang chọn file chưa stage: ⌘A chọn hai file mới, không lấy file đã stage.
+        app.tabs[0].change_anchor = Some(("a.txt".into(), branchpad_core::git::WorkingSide::Untracked as u8));
+        press_all(&mut ctx, &mut app);
+        let names: Vec<&str> = app.tabs[0].change_sel.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(names, ["a.txt", "b.txt"]);
+        assert!(app.tabs[0].change_sel.iter().all(|(_, s)| *s != staged));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Ảnh cột trái để soát: `BP_SIDEBAR_SNAP=/tmp/sb cargo test -p branchpad sidebar_snapshots` (ra sb-changes,
+    /// sb-git, sb-search, sb-prompt .png). Repo thử có nhánh gom thư mục, remote, tag, stash, thay đổi.
+    #[test]
+    fn sidebar_snapshots() {
+        let Ok(out) = std::env::var("BP_SIDEBAR_SNAP") else { return };
+        let dir = std::env::temp_dir().join(format!("bp-sbsnap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let git = |args: &[&str]| std::process::Command::new("git").arg("-C").arg(&dir).args(args).output().unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join("src/main.rs"), "fn main() {\n    let repo_tab = RepoTab::new();\n    println!(\"{}\", repo_tab.name());\n}\n").unwrap();
+        std::fs::write(dir.join("README.md"), "# Demo\nRepoTab và repo_tab ở đây.\n").unwrap();
+        git(&["add", "."]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"]);
+        for b in ["feat/login", "feat/ui/sidebar", "fix/crash", "release"] {
+            git(&["branch", b]);
+        }
+        git(&["switch", "-q", "feat/ui/sidebar"]);
+        git(&["remote", "add", "origin", dir.to_str().unwrap()]);
+        git(&["fetch", "-q", "origin"]);
+        git(&["tag", "v1.0"]);
+        std::fs::write(dir.join("src/main.rs"), "fn main() {}\n").unwrap();
+        git(&["stash", "-q"]);
+        std::fs::write(dir.join("src/lib.rs"), "pub fn a() {}\n").unwrap();
+        std::fs::write(dir.join("README.md"), "# Demo 2\n").unwrap();
+        git(&["add", "README.md"]);
+        std::fs::write(dir.join("notes.txt"), "x\n").unwrap();
+        let shots: [(&str, fn(&mut RepoTab)); 4] = [
+            ("changes", |t| t.switch_side(crate::repo::SideTab::Changes)),
+            ("git", |t| {
+                t.switch_side(crate::repo::SideTab::Commits);
+                t.collapsed.remove("remotes");
+                t.collapsed.remove("tags");
+            }),
+            ("search", |t| {
+                t.switch_side(crate::repo::SideTab::Search);
+                t.search.query = "repo_tab".into();
+                t.search.request();
+            }),
+            ("prompt", |t| t.prompt = Some((crate::repo::Prompt::NewBranch { start: None }, String::new(), false))),
+        ];
+        for (name, setup) in shots {
+            let mut app = Workspace::new(Settings::default(), vec![dir.clone()]);
+            let mut target = Offscreen::new(1200.0, 760.0, 1.0).unwrap();
+            let mut ctx = Context::new(Theme::dark());
+            ctx.frame(&mut target, &mut app);
+            setup(&mut app.tabs[0]);
+            branchpad_chat::snapshot::render_with(&mut app, 1200.0, 760.0, Theme::dark(), std::path::Path::new(&format!("{out}-{name}.png")), |_| false).unwrap();
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -16,6 +16,8 @@ branchpad-core.workspace = true
 branchpad-agent.workspace = true
 # Cho `i18n.rs` (đọc file chữ JSON trong `locales/`).
 serde_json.workspace = true
+# Tô chỗ khớp ở tab Search (cùng tuỳ chọn hoa thường / nguyên từ / regex với `git grep`).
+regex = "1"
 branchpad-chat = { path = "../chat-cpui" }
 # Tô màu cú pháp.
 tree-sitter = "0.25"

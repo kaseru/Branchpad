@@ -59,6 +59,7 @@ cpui::actions! {
         NextTab = "next_tab",
         PrevTab = "prev_tab",
         OpenSettings = "open_settings",
+        DiscardSelected = "discard_selected",
     }
 }
 
@@ -93,6 +94,9 @@ fn keymap() -> Keymap {
         .bind("ctrl-tab", Command::NextTab)
         .bind("ctrl-shift-tab", Command::PrevTab)
         .bind("mod-,", Command::OpenSettings)
+        // Bỏ thay đổi file đang chọn ở mọi chỗ trong repo (ô nhập chữ giữ ⌘⌫ cho mình), bản GPUI `actions.rs:187`.
+        .bind("mod-backspace", Command::DiscardSelected)
+        .bind("ctrl-shift-d", Command::DiscardSelected)
 }
 
 /// Bản release `panic = "abort"` và đã strip: báo cáo crash của macOS chỉ còn địa chỉ trần. Ghi nội dung panic
@@ -138,6 +142,7 @@ fn main() -> Result<(), cpui::Error> {
     let (light, dark) = style::init(&settings.theme);
     let font = settings.ui_font_size;
     code::set_editor_font(settings.editor_font_size);
+    style::set_row_h(settings.row_height);
     let (light, dark) = (style::theme(&light, font), style::theme(&dark, font));
     let mut app = workspace::Workspace::new(settings, paths);
     if let Some(out) = snap {

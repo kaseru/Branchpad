@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use cpui::{IconName, Rect, Ui};
 
 use crate::code::CodeView;
+use crate::image_view::{self, ImageView};
 use crate::style;
 use crate::widgets::{fit, font, font_xs, icon_v, text_v};
 
@@ -22,6 +23,8 @@ pub struct FileTab {
     saved_version: u64,
     /// File đổi trên đĩa trong lúc còn sửa chưa lưu: hiện dải "Reload / Keep mine" (bản GPUI).
     pub conflict: bool,
+    /// File ảnh (PNG, JPEG, WebP, GIF, SVG): hiện ảnh thay cho trình soạn, `view` để trống, không lưu.
+    pub image: Option<ImageView>,
 }
 
 impl FileTab {
@@ -64,13 +67,20 @@ impl Editor {
                 return;
             }
         };
+        if image_view::is_image(path) {
+            let view = CodeView::new("", path, None);
+            let image = Some(ImageView::load(path));
+            self.tabs.push(FileTab { path: path.to_path_buf(), saved_version: view.buf.version, view, conflict: false, image });
+            self.active = self.tabs.len() - 1;
+            return;
+        }
         if bytes.iter().take(8000).any(|b| *b == 0) {
             self.errors.push(t!("editor.error.binary", name = name));
             return;
         }
         let text = String::from_utf8_lossy(&bytes).into_owned();
         let view = CodeView::new(&text, path, base);
-        self.tabs.push(FileTab { path: path.to_path_buf(), saved_version: view.buf.version, view, conflict: false });
+        self.tabs.push(FileTab { path: path.to_path_buf(), saved_version: view.buf.version, view, conflict: false, image: None });
         self.active = self.tabs.len() - 1;
     }
 
@@ -111,6 +121,9 @@ impl Editor {
 
     pub fn save_active(&mut self) -> Result<(), String> {
         let Some(tab) = self.tabs.get_mut(self.active) else { return Ok(()) };
+        if tab.image.is_some() {
+            return Ok(());
+        }
         std::fs::write(&tab.path, tab.view.buf.text_for_disk()).map_err(|e| t!("editor.error.save_failed", name = tab.name(), error = e))?;
         tab.saved_version = tab.view.buf.version;
         Ok(())
@@ -139,6 +152,10 @@ impl Editor {
     pub fn reload_changed(&mut self, paths: &[PathBuf]) -> Vec<String> {
         let mut conflicts = Vec::new();
         for tab in self.tabs.iter_mut().filter(|t| paths.contains(&t.path)) {
+            if tab.image.is_some() {
+                tab.image = Some(ImageView::load(&tab.path));
+                continue;
+            }
             let Ok(text) = std::fs::read_to_string(&tab.path) else { continue };
             if text.replace("\r\n", "\n") == tab.view.buf.text() {
                 continue;
@@ -251,6 +268,16 @@ impl RepoTab {
                 if keep {
                     tab.conflict = false;
                 }
+            }
+            if let Some(img) = tab.image.as_mut() {
+                img.show(ui);
+                ui.separator();
+                let status = img.status();
+                ui.row().w_fill().h(22).px(12).gap(8).items_center().children(|ui| {
+                    ui.spacer();
+                    ui.text(status).text_size(style::XS).muted();
+                });
+                return;
             }
             save |= tab.view.show(ui, &theme_id).save;
             // Thanh trạng thái: Ln, Col · số dòng · ngôn ngữ · UTF-8.

@@ -618,6 +618,40 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Mở file ảnh (PNG, SVG) thì hiện ảnh, không báo "file nhị phân"; Cmd+S không ghi đè file ảnh.
+    /// Ảnh để soát: `BP_IMAGE_SNAP=/tmp/img cargo test -p branchpad image_files_open` (ra img-png.png, img-svg.png).
+    #[test]
+    fn image_files_open() {
+        let dir = std::env::temp_dir().join(format!("bp-img-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/icon/icon.png")).unwrap();
+        std::fs::write(dir.join("icon.png"), &png).unwrap();
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#6366f1"/><path d="M7 12l3 3 7-7" stroke="#fff" stroke-width="2" fill="none"/></svg>"##;
+        std::fs::write(dir.join("check.svg"), svg).unwrap();
+        let mut app = Workspace::new(Settings::default(), vec![dir.clone()]);
+        let mut target = Offscreen::new(1200.0, 760.0, 1.0).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        ctx.frame(&mut target, &mut app);
+        for name in ["icon.png", "check.svg"] {
+            app.tabs[0].open_in_editor(&dir.join(name));
+            for _ in 0..3 {
+                ctx.frame(&mut target, &mut app);
+            }
+            let ed = &mut app.tabs[0].editor;
+            let tab = ed.tabs.last().unwrap();
+            assert!(tab.image.as_ref().is_some_and(|i| i.bitmap.is_some()), "{name} decoded");
+            ed.save_active().unwrap();
+            if let Ok(out) = std::env::var("BP_IMAGE_SNAP") {
+                let ext = name.rsplit('.').next().unwrap();
+                branchpad_chat::snapshot::render_with(&mut app, 1200.0, 760.0, Theme::dark(), std::path::Path::new(&format!("{out}-{ext}.png")), |_| false).unwrap();
+            }
+        }
+        assert!(app.errors.is_empty(), "no error: {:?}", app.errors);
+        assert_eq!(std::fs::read(dir.join("icon.png")).unwrap(), png, "save does not overwrite the image");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Mở lại repo ở luồng nền: khung đầu hiện màn chờ ngay, nạp xong thì tab đúng thứ tự và chọn lại repo cũ.
     #[test]
     fn background_restore_keeps_order_and_active() {

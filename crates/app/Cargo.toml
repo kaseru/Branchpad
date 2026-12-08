@@ -34,4 +34,7 @@ tree-sitter-java = "0.23"
 tree-sitter-c = "0.24"
 tree-sitter-cpp = "0.23"
 # Ghim chính xác: CPUI 0.1.x còn đổi API giữa các bản.
-cpui = "=0.1.4"
+cpui = { version = "=0.1.4", features = ["jpeg", "webp"] }
+# Xem ảnh: SVG vẽ ra điểm ảnh, GIF lấy khung đầu.
+resvg = { version = "0.45", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
+gif = "0.13"

@@ -11,6 +11,7 @@ mod code;
 mod detail;
 mod editor;
 mod highlight;
+mod image_view;
 mod history;
 mod jobs;
 mod ops;

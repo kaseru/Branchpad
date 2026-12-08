@@ -61,7 +61,6 @@ cpui::actions! {
         OpenSettings = "open_settings",
         DiscardSelected = "discard_selected",
         GotoLine = "goto_line",
-        TogglePreview = "toggle_preview",
         ZoomIn = "zoom_in",
         ZoomOut = "zoom_out",
         ZoomReset = "zoom_reset",
@@ -100,7 +99,6 @@ fn keymap() -> Keymap {
         .bind("ctrl-shift-tab", Command::PrevTab)
         .bind("mod-,", Command::OpenSettings)
         .bind("ctrl-g", Command::GotoLine)
-        .bind("mod-shift-v", Command::TogglePreview)
         .bind("mod-=", Command::ZoomIn)
         .bind("mod-shift-=", Command::ZoomIn)
         .bind("mod--", Command::ZoomOut)

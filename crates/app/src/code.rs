@@ -796,7 +796,9 @@ impl CodeView {
         if let Some(ime) = ui.ime_on(area) {
             let text = ime.text().to_string();
             self.preedit = ime.preedit().to_string();
-            if !text.is_empty() && !self.read_only {
+            // File markdown: Cmd+Shift+V bật / tắt xem trước (`editor.rs`), không dán.
+            let preview_key = self.lang == "markdown" && sc(ui, "mod-shift-v");
+            if !text.is_empty() && !self.read_only && !preview_key {
                 self.buf.insert(&text);
             }
         }

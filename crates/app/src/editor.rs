@@ -605,18 +605,13 @@ impl RepoTab {
         self.editor.refresh_bases(move |p| Base::from_head(crate::repo::base_of(&repo, p), repo.is_git()));
     }
 
-    /// Lệnh của trình soạn chạy được ở bất cứ đâu trong tab repo: Ctrl+G đến dòng, Cmd+Shift+V xem trước markdown.
+    /// Lệnh của trình soạn chạy được ở bất cứ đâu trong tab repo: Ctrl+G đến dòng.
     pub fn editor_actions(&mut self, ui: &mut Ui<'_>) {
         if ui.action(crate::Command::GotoLine) {
             let tab = self.editor.tabs.get_mut(self.editor.active).filter(|t| !t.loading && t.compare.is_none() && t.image.is_none());
             if let Some(tab) = tab {
                 tab.view.goto = Some(String::new());
                 self.reveal_editor();
-            }
-        }
-        if ui.action(crate::Command::TogglePreview) {
-            if let Some(tab) = self.editor.tabs.get_mut(self.editor.active).filter(|t| t.is_markdown()) {
-                tab.preview = !tab.preview;
             }
         }
     }
@@ -645,8 +640,11 @@ impl RepoTab {
         let mut moved = None;
         let mut hover = None;
         let mut drop_at = None;
-        let mut toggle_preview = false;
-        let md = ed.tabs.get(ed.active).filter(|t| t.is_markdown()).map(|t| t.preview);
+        let md = ed.tabs.get(ed.active).filter(|t| t.is_markdown()).map(|t| (t.preview, t.view.focus));
+        // Cmd+Shift+V (bản GPUI `actions.rs:151`): khi không ô nhập nào khác giữ phím này, hoặc trình soạn đang có
+        // focus (ô nhận chữ của nó coi Cmd+Shift+V là dán, `code.rs` bỏ qua lần dán đó ở file markdown).
+        let preview_key = cpui::Shortcut::parse("mod-shift-v").filter(|s| ui.shortcut_pressed(*s) || (md.is_some_and(|m| m.1) && ui.input().shortcuts.contains(s)));
+        let mut toggle_preview = preview_key.is_some();
         let spin = branchpad_chat::icons::spin_angle();
         // Thanh tab (bản GPUI `editor.rs:1211`): cao 32, nền thanh tab, mỗi tab viền phải, tab chọn nổi nền.
         ui.row().w_fill().h(32).items_center().bg(p.tab_bar).children(|ui| {
@@ -728,8 +726,8 @@ impl RepoTab {
             }
             ui.row().h(32).px(4).gap(2).items_center().children(|ui| {
                 // Xem trước markdown (bản GPUI `editor.rs:1293`).
-                if let Some(on) = md {
-                    toggle_preview = ui.button(t!("editor.preview")).icon(if on { IconName::Eye } else { IconName::EyeOff }).small().ghost().tooltip("⌘⇧V").clicked();
+                if let Some((on, _)) = md {
+                    toggle_preview |= ui.button(t!("editor.preview")).icon(if on { IconName::Eye } else { IconName::EyeOff }).small().ghost().tooltip("⌘⇧V").clicked();
                 }
                 // AI đang chạy: vòng xoay động cạnh nút (bản GPUI hiện vòng xoay trên thanh tab trình soạn).
                 if ai_busy {
@@ -1165,6 +1163,16 @@ mod tests {
         app.tabs[0].editor.activate(0);
         frames(&mut ctx, &mut app, &mut target, 4);
         snap(&mut target, 1);
+        // Cmd+Shift+V trong trình soạn markdown: tắt xem trước, không dán (cửa sổ thật gửi kèm chữ dán).
+        assert!(app.tabs[0].editor.tabs[0].view.focus);
+        ctx.input.shortcuts.push(Shortcut::parse("mod-shift-v").unwrap());
+        ctx.input.text = "PASTE".into();
+        frames(&mut ctx, &mut app, &mut target, 1);
+        ctx.input.shortcuts.clear();
+        ctx.input.text.clear();
+        frames(&mut ctx, &mut app, &mut target, 1);
+        let readme = &app.tabs[0].editor.tabs[0];
+        assert!(!readme.preview && !readme.dirty(), "Cmd+Shift+V toggles the preview without pasting");
         // a.rs: tìm "x" (đếm "k of N"), vạch dòng sửa / thêm ở lề và thước bên phải.
         app.tabs[0].editor.activate(1);
         let mut f = crate::code::Find::default();

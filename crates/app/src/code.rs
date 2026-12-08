@@ -160,11 +160,15 @@ impl CodeView {
 
     /// Đặt lại nội dung (file đổi trên đĩa), giữ vị trí cuộn.
     pub fn reload(&mut self, text: &str) {
-        let cur = self.buf.cur;
+        let (cur, version) = (self.buf.cur, self.buf.version);
         self.buf = Buffer::from_text(text);
         self.buf.cur = self.buf.clamp(cur);
+        // Số phiên bản tăng tiếp: buffer mới bắt đầu từ 0, nếu file chưa sửa (cũng 0) thì cache theo phiên bản
+        // (hàng gập dòng) tưởng nội dung không đổi và cắt chữ mới theo vị trí của chữ cũ → crash.
+        self.buf.version = version + 1;
         self.hl_version = u64::MAX;
         self.marks_version = u64::MAX;
+        self.rows_key.0 = u64::MAX;
     }
 
     pub fn set_base(&mut self, base: Option<String>) {
@@ -262,9 +266,10 @@ impl CodeView {
                 self.follow = true;
             }
         }
-        self.refresh();
+        // Thanh tìm / thay có thể sửa chữ (Replace, All): tô màu sau đó để màu khớp chữ sẽ vẽ.
         self.find_bar(ui, &p);
         self.goto_bar(ui);
+        self.refresh();
         let font = self.font();
         let cw = ui.font_system().measure(font, "M");
         let lh = self.line_h();
@@ -316,12 +321,14 @@ impl CodeView {
                             pt.rect(Rect::new(0.0, 0.0, gutter, (r1 - r0) as f32 * lh), p.bg);
                             for (k, &(li, a, b)) in rows.iter().enumerate() {
                                 let y = k as f32 * lh;
-                                let line = &self.buf.lines[li];
+                                // Vị trí lệch (cache cũ) chỉ làm vẽ sai một khung, không được làm sập app (panic = abort).
+                                let Some(line) = self.buf.lines.get(li) else { continue };
+                                let (a, b) = (floor_boundary(line, a), floor_boundary(line, b));
                                 let last_of_line = b == line.len();
                                 if li == cur.line && sel.is_none() {
                                     pt.rect(Rect::new(gutter, y, w - gutter, lh), p.hover.alpha(0.6));
                                 }
-                                let x_of = |pt: &cpui::Painter<'_>, c: usize| text_x - sx + measure(pt, &line[a..c.clamp(a, b)]);
+                                let x_of = |pt: &cpui::Painter<'_>, c: usize| text_x - sx + measure(pt, &line[a..floor_boundary(line, c.clamp(a, b))]);
                                 // Vùng chọn trong hàng.
                                 if let Some((sa, sb)) = sel.filter(|(sa, sb)| sa.line <= li && li <= sb.line) {
                                     let ca = if sa.line == li { sa.col.max(a) } else { a };
@@ -342,7 +349,7 @@ impl CodeView {
                                 let spans = self.spans.get(li).map(Vec::as_slice).unwrap_or(&[]);
                                 let mut at = a;
                                 let draw = |pt: &mut cpui::Painter<'_>, s0: usize, s1: usize, c: Color| {
-                                    let (s0, s1) = (s0.max(a), s1.min(b));
+                                    let (s0, s1) = (floor_boundary(line, s0.max(a)), floor_boundary(line, s1.min(b)));
                                     if s0 < s1 {
                                         let x = x_of(pt, s0);
                                         if x < w {
@@ -960,6 +967,24 @@ mod tests {
             ctx.frame(&mut target, &mut app);
             ctx.input.text.clear();
             ctx.input.keys.clear();
+        }
+    }
+
+    /// File đang mở chưa sửa (version 0) bị AI / công cụ khác đổi trên đĩa: nạp lại không được vẽ chữ mới theo
+    /// hàng gập dòng của chữ cũ (từng làm sập app: "byte index is not a char boundary" ở chỗ vẽ chữ).
+    #[test]
+    fn reload_unedited_file_with_shorter_lines() {
+        let mut target = Offscreen::new(600.0, 300.0, 1.0).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        let old = "// Chú thích tiếng Việt khá dài: xin chào thế giới\nfn main() {}\n";
+        let mut app = Host(CodeView::new(old, std::path::Path::new("a.rs"), None));
+        ctx.frame(&mut target, &mut app);
+        ctx.frame(&mut target, &mut app);
+        for new in ["// Đã đổi: ưu tiên\n", "// ố\nfn a() {}\nfn b() {}\n", ""] {
+            app.0.reload(new);
+            ctx.frame(&mut target, &mut app);
+            ctx.frame(&mut target, &mut app);
+            assert!(app.0.rows.iter().all(|&(li, _, b)| b <= app.0.buf.lines[li].len()), "rows after reload");
         }
     }
 

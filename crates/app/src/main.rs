@@ -94,7 +94,27 @@ fn keymap() -> Keymap {
         .bind("mod-,", Command::OpenSettings)
 }
 
+/// Bản release `panic = "abort"` và đã strip: báo cáo crash của macOS chỉ còn địa chỉ trần. Ghi nội dung panic
+/// (thông báo + file:dòng) vào `~/Library/Logs/Branchpad/panic.log` để biết app sập ở đâu.
+fn log_panics() {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(home) = std::env::var_os("HOME") {
+            let dir = PathBuf::from(home).join("Library/Logs/Branchpad");
+            let _ = std::fs::create_dir_all(&dir);
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("panic.log")) {
+                use std::io::Write;
+                let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                let thread = std::thread::current().name().unwrap_or("?").to_string();
+                let _ = writeln!(f, "[{secs}] v{} thread '{thread}': {info}", env!("CARGO_PKG_VERSION"));
+            }
+        }
+        prev(info);
+    }));
+}
+
 fn main() -> Result<(), cpui::Error> {
+    log_panics();
     // `--snapshot out.png [--dark]`: vẽ cửa sổ 1440×900 không cần màn hình rồi ghi PNG (soát giao diện).
     let mut args = std::env::args_os().skip(1);
     let (mut paths, mut snap, mut dark_snap) = (Vec::new(), None, false);

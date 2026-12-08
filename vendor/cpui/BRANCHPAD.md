@@ -25,4 +25,8 @@ Bản gốc: crate `cpui` 0.1.4 trên crates.io, dùng qua `[patch.crates-io]` t
 - `src/ui/image.rs` (`Bitmap::rgba`): công khai điểm ảnh RGBA để panel AI tự cắt giữa + thu nhỏ ảnh đính
   kèm thành ô 72×56 (CPUI chưa có `object-fit: cover`).
 
+- `src/ui/text_input.rs` + `src/ui/text_input/editor.rs` (`clamp_scroll`): ô nhiều dòng (ô soạn tin panel AI) cuộn
+  được bằng chuột / trackpad khi chuột nằm trên ô; chỉ kéo về con trỏ gõ khi con trỏ di chuyển hoặc chữ đổi. Bản
+  gốc không nhận cuộn và mỗi khung kéo về con trỏ gõ, chữ dài hơn ô không xem lại được.
+
 Lên phiên bản cpui mới: bỏ patch nếu bản mới đã có giới hạn frame, không thì chép lại các chỗ `[Branchpad]`.

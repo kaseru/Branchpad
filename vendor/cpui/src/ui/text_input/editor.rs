@@ -678,6 +678,12 @@ impl Editor<'_, '_> {
         }
     }
 
+    /// [Branchpad] Giữ chỗ cuộn dọc của ô nhiều dòng trong giới hạn nội dung (cuộn bằng chuột / trackpad).
+    pub(super) fn clamp_scroll(&self, scroll: (f32, f32), view: (f32, f32)) -> (f32, f32) {
+        let extent = self.lines.len() as f32 * self.layout.advance;
+        (0.0, scroll.1.min((extent - view.1).max(0.0)).max(0.0))
+    }
+
     /// Scrolls so that the caret at `caret` stays inside a `view` of this size; `line` is the
     /// caret's height.
     pub(super) fn scroll_to(

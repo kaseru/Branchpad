@@ -487,7 +487,20 @@ impl Widget for TextInput<'_> {
         }
 
         let caret_point = editor.caret_point();
-        scroll = editor.scroll_to(caret_point, scroll, view, line);
+        // [Branchpad] Ô nhiều dòng cuộn được bằng chuột / trackpad khi con trỏ chuột nằm trên ô. Bản gốc chỉ cuộn
+        // theo con trỏ gõ và kéo về con trỏ gõ mỗi khung, nên chữ dài hơn ô không xem lại được. Giờ chỉ theo
+        // con trỏ gõ khi nó di chuyển hoặc chữ đổi; còn lại giữ chỗ đã cuộn (trong giới hạn nội dung).
+        let over = ctx.input.pointer.is_some_and(|(x, y)| last.contains(x, y));
+        if multiline && !disabled && over && ctx.input.scroll != 0.0 {
+            scroll.1 += ctx.input.scroll;
+            ctx.input.scroll = 0.0;
+            ctx.repaint = true;
+        }
+        let moved = kept.is_none_or(|(before, _)| before != editor.cursor) || response.changed;
+        scroll = match multiline && !moved {
+            true => editor.clamp_scroll(scroll, view),
+            false => editor.scroll_to(caret_point, scroll, view, line),
+        };
         let cursor = editor.cursor;
         ctx.carets.insert(id, (cursor, scroll, ctx.frames));
         // Report the selection's ends for touch handles, omitting an end scrolled out of view. A

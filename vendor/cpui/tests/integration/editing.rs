@@ -756,3 +756,21 @@ fn undo_takes_back_typing_and_pastes() {
     d.keys(&[Key::Undo]);
     assert_eq!(d.app.value, "");
 }
+
+/// [Branchpad] The wheel scrolls a multiline input under the pointer, and the scroll stays put until
+/// the caret moves: a click then lands on the line scrolled to.
+#[test]
+fn multiline_inputs_scroll_with_the_wheel() {
+    let text = (0..20).map(|i| format!("line{i}")).collect::<Vec<_>>().join("\n");
+    let mut d = Driver::new(&text, true);
+    let r = d.app.input;
+    // The caret starts at the end, so the last lines show; scroll back to the top.
+    d.ctx.input.pointer = Some((r.x + 20.0, r.y + 20.0));
+    d.ctx.input.scroll = -10_000.0;
+    d.frame();
+    d.frame();
+    d.frame();
+    d.click((r.x + 4.0, r.y + 12.0));
+    d.type_text("X");
+    assert!(d.app.value.starts_with("Xline0\n"), "{:?}", &d.app.value[..20]);
+}

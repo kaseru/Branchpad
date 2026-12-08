@@ -87,11 +87,14 @@ impl Editor {
             self.active = self.tabs.len() - 1;
             return;
         }
-        if bytes.iter().take(8000).any(|b| *b == 0) {
-            self.errors.push(t!("editor.error.binary", name = name));
-            return;
-        }
-        let text = String::from_utf8_lossy(&bytes).into_owned();
+        // Có byte 0 hoặc không phải UTF-8 (Latin-1, Shift-JIS…): không mở, vì lưu lại sẽ ghi hỏng file (như bản GPUI).
+        let text = match String::from_utf8(bytes) {
+            Ok(t) if !t.as_bytes().iter().take(8000).any(|b| *b == 0) => t,
+            _ => {
+                self.errors.push(t!("editor.error.binary", name = name));
+                return;
+            }
+        };
         let view = CodeView::new(&text, path, base);
         self.tabs.push(FileTab { path: path.to_path_buf(), saved_version: view.buf.version, view, conflict: false, image: None, edited: None, untitled: false });
         self.active = self.tabs.len() - 1;

@@ -195,4 +195,21 @@ crate app GPUI, `vendor/gpui`, `vendor/gpui-component`, bản thử `crates/chat
 - Sau GĐ8 (08/12/2026): xem ảnh PNG / JPEG / WebP / GIF / SVG trong trình soạn; màn Cài đặt (⌘, / nút bánh răng):
   theme, cỡ chữ giao diện, cỡ chữ code, tự lưu, giới hạn 60 khung hình / giây, AI (CLI mặc định, đường dẫn / model,
   token Claude trong Keychain, cho chạy shell), áp ngay không cần mở lại app. Chưa có: chọn font chữ đều, mật độ dòng. Trích dẫn câu trả lời AI (chuột phải, như bản GPUI).
+- Rà soát lần 2 so với bản GPUI (08/12/2026, đọc code `7326cd1^` với bản hiện tại). Đã sửa ngay: Cmd+N mở tab
+  Untitled + Save As; Checkout tag (trước gọi `git switch <tag>` nên luôn lỗi); file không phải UTF-8 không mở nữa
+  (trước mở bằng `from_utf8_lossy`, lưu lại là hỏng file). Các mục ở danh sách "Còn thiếu" phía trên vẫn còn thiếu
+  hết, trừ con trỏ nhấp nháy (đã có). Gập code, nhiều con trỏ, menu chuột phải trên tab file: bản GPUI cũng không có.
+  Tìm thêm:
+  - Lỗi / dễ giật: không còn ngưỡng file lớn / dòng rất dài (tô màu, đánh dấu dòng, gập dòng O(n²) trên luồng giao
+    diện); mở file, `git log` (cả khi gõ ô lọc lịch sử), chi tiết commit, tìm trong thư mục (mỗi phím), cây file,
+    Cmd+P đều chạy trên luồng giao diện; hoàn tác về đúng bản đã lưu vẫn báo chưa lưu; ⌘A ở Thay đổi chọn cả hai
+    khung nên Space vừa stage vừa bỏ stage; nút Push / push tag lấy remote đầu tiên thay vì origin; "View diff" trên
+    thẻ file của panel AI vẽ ra nhưng bấm không ăn; markdown trong panel AI vỡ bảng / link / danh sách lồng.
+  - Trung bình: bấm đúp file trong commit mở bản trên đĩa thay vì bản ở commit; bấm nhánh / tag không nhảy tới
+    commit; menu nhánh trên commit thiếu Push / Rename / Delete, tag thiếu Push; menu file ở Thay đổi mất History /
+    Blame / Rename / Trash; dòng diff dài bị cắt, không copy được; ⌘= / ⌘− / ⌘0 chỉ áp tab đang focus, không lưu;
+    menu chuột phải trong trình soạn; chữ báo đang chạy / xong chung chung ("Loading…"); trạng thái trống của Search;
+    màn thiếu CLI, CLI "Auto" luôn ra Claude, hạn mức gói, nút đính kèm ảnh, model agy, lịch sử phiên có giờ / xoá;
+    `branchpad .` không tách khỏi terminal; "Open With" / thả file lên icon Dock.
+  - Thấp: blame bấm dòng chưa commit ra lỗi; đuôi bmp / ico; tải lại từ đĩa mất hoàn tác; tooltip / nhãn còn lại.
 - Chưa làm: GĐ7.

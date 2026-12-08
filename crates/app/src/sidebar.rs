@@ -692,7 +692,12 @@ impl RepoTab {
                 "worktrees" => self.prompt = Some((Prompt::AddWorktree, String::new(), false)),
                 _ => self.prompt = Some((Prompt::Stash, String::new(), false)),
             },
-            "checkout" | "checkout_tag" => self.checkout(name),
+            "checkout" => self.checkout(name),
+            // Tag không `git switch` thẳng được: checkout tách rời (detached) như bản GPUI.
+            "checkout_tag" => {
+                let done = name.clone();
+                self.git(t!("commands.busy.checkout").into(), done, move |r| r.checkout_detached(&name))
+            }
             "merge" => self.git(busy(), name.clone(), move |r| r.merge(&name, false)),
             "rebase" => self.git(t!("detail.busy.rebase").into(), name.clone(), move |r| r.rebase_onto(&name)),
             "push" => self.push_branch(name, false),

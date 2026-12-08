@@ -19,6 +19,8 @@ pub enum ToolState {
 pub enum PermState {
     Pending,
     Allowed,
+    /// "Luôn cho phép": công cụ này không hỏi lại trong phiên.
+    AllowedAlways,
     Denied,
     Expired,
 }
@@ -33,6 +35,19 @@ pub enum Item {
     Error(String),
     TurnEnd { ok: bool, text: String },
     Permission { id: String, tool: String, detail: String, input: serde_json::Value, state: PermState },
+}
+
+/// Một lượt vừa xong (báo app: chấm trên tab repo, thanh thông báo).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TurnDone {
+    /// Xong không lỗi và không do bấm Dừng.
+    pub ok: bool,
+    /// Bấm Dừng (không báo app, giữ hàng chờ lại).
+    pub stopped: bool,
+    /// Số file AI đã sửa trong phiên.
+    pub files: usize,
+    /// Dòng đầu câu tổng kết của CLI.
+    pub summary: String,
 }
 
 impl Item {
@@ -128,8 +143,17 @@ impl Session {
         self.items.is_empty() && !self.is_running()
     }
 
-    /// Xử lý một sự kiện. Trả về `true` khi lượt vừa xong (cần lưu lịch sử / gửi tin chờ).
-    pub fn apply(&mut self, ev: AgentEvent, repo: &Path, allow_shell: bool) -> bool {
+    /// Bỏ cuộc chat cũ trước khi bắt đầu lượt mới không hỏi tiếp được (phiên chỉ xem từ lịch sử, lượt đầu
+    /// chưa chạy được), như bản GPUI.
+    pub fn clear_conversation(&mut self) {
+        self.items.clear();
+        self.changed.clear();
+        self.expanded.clear();
+        self.view = ChatView::default();
+    }
+
+    /// Xử lý một sự kiện. Trả về lượt vừa xong (cần lưu lịch sử / gửi tin chờ / báo app).
+    pub fn apply(&mut self, ev: AgentEvent, repo: &Path, allow_shell: bool) -> Option<TurnDone> {
         let run_dir = self.run_dir.clone();
         match ev {
             AgentEvent::Started { session_id } => {
@@ -194,7 +218,7 @@ impl Session {
                     }
                 }
                 if !ok && !stopped && !summary.trim().is_empty() {
-                    self.items.push(Item::Error(summary));
+                    self.items.push(Item::Error(summary.clone()));
                 }
                 let turn = self.items.iter().rposition(|i| matches!(i, Item::User(_))).map_or(0, |i| i + 1);
                 let replied = self.items[turn..].iter().any(|i| matches!(i, Item::Text(_)));
@@ -222,10 +246,11 @@ impl Session {
                     parts.push(crate::t!("agent.status.files", n = self.changed.len()));
                 }
                 self.items.push(Item::TurnEnd { ok: ok && !stopped, text: parts.join("  ·  ") });
-                return true;
+                let summary = summary.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default().to_string();
+                return Some(TurnDone { ok: ok && !stopped, stopped, files: self.changed.len(), summary });
             }
         }
-        false
+        None
     }
 
     pub fn to_record(&self) -> SessionRecord {
@@ -249,10 +274,12 @@ impl Session {
         s.cli_session = r.cli_session;
         s.model = r.model;
         s.effort = r.effort;
-        s.run_dir = r.run_dir;
         s.record_id = r.id;
         s.created = r.created;
         s.items = r.items.into_iter().map(from_history).collect();
+        // Thẻ file đã sửa: dựng lại danh sách file của phiên (số file ở dòng kết thúc lượt, "View diff").
+        s.changed = s.items.iter().filter_map(|i| if let Item::File(rel) = i { Some(r.run_dir.join(rel)) } else { None }).collect();
+        s.run_dir = r.run_dir;
         s
     }
 }
@@ -472,7 +499,7 @@ fn to_history(item: &Item) -> HistoryItem {
             tool: tool.clone(),
             detail: detail.clone(),
             decision: match state {
-                PermState::Allowed => "allowed",
+                PermState::Allowed | PermState::AllowedAlways => "allowed",
                 PermState::Denied => "denied",
                 PermState::Pending | PermState::Expired => "expired",
             }
@@ -527,8 +554,8 @@ mod tests {
             repo,
             false,
         );
-        let done = s.apply(AgentEvent::Finished { ok: true, summary: String::new(), cost_usd: Some(0.5), tokens: Some(1500) }, repo, false);
-        assert!(done);
+        let done = s.apply(AgentEvent::Finished { ok: true, summary: "\n Đã sửa.\nChi tiết".into(), cost_usd: Some(0.5), tokens: Some(1500) }, repo, false);
+        assert_eq!(done, Some(TurnDone { ok: true, stopped: false, files: 0, summary: "Đã sửa.".into() }));
         assert!(matches!(&s.items[2], Item::Tool { detail, state: ToolState::Failed, .. } if detail == "a.rs"));
         assert!(matches!(s.items.last(), Some(Item::TurnEnd { ok: true, text }) if text == "Done  ·  $0.50  ·  1.5k tokens"));
     }
@@ -552,11 +579,14 @@ mod tests {
     fn history_round_trip() {
         let mut s = Session::new(3, CliKind::Codex);
         s.title = "t".into();
+        s.run_dir = PathBuf::from("/r");
         s.items.push(Item::User("u".into()));
+        s.items.push(Item::File("src/a.rs".into()));
         s.items.push(Item::TurnEnd { ok: true, text: "Xong".into() });
         let back = Session::from_record(9, s.to_record());
         assert_eq!(back.cli, CliKind::Codex);
-        assert_eq!(back.items.len(), 2);
+        assert_eq!(back.items.len(), 3);
+        assert_eq!(back.changed.into_iter().collect::<Vec<_>>(), vec![PathBuf::from("/r/src/a.rs")]);
     }
 
     #[test]

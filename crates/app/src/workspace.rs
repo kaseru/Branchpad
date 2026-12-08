@@ -537,6 +537,13 @@ impl App for Workspace {
         if close_errors {
             self.errors.clear();
         }
+        // Kéo đổi bề rộng panel AI: dùng chung mọi repo và lưu vào cài đặt như bản GPUI.
+        if let Some(w) = self.tabs.get(self.active).map(|t| t.agent_w).filter(|w| (w - self.settings.agent_panel_width).abs() >= 0.5) {
+            self.settings.agent_panel_width = w;
+            for t in &mut self.tabs {
+                t.agent_w = w;
+            }
+        }
         for (i, tab) in self.tabs.iter_mut().enumerate() {
             if i != self.active {
                 tab.poll();

@@ -12,25 +12,47 @@
 pub mod i18n;
 pub mod icons;
 pub mod markdown;
+pub mod quota;
 pub mod session;
 pub mod snapshot;
 pub mod thumb;
 pub mod view;
 
-use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
 
-use branchpad_agent::{AgentRun, CliKind, RunOptions, Secret};
+use branchpad_agent::{AgentRun, CliKind, QuotaItem, RunOptions, Secret};
 use branchpad_core::agent_history::{self, SessionSummary};
 use branchpad_core::Settings;
 use cpui::{App, Ui};
 
-use session::{Item, Session};
+use session::{Item, Session, TurnDone};
 
 /// Kết quả việc chạy nền lúc mở app: CLI tìm thấy, token Claude.
 pub struct Detected {
     bins: Vec<(CliKind, PathBuf)>,
     token: Option<Secret>,
+}
+
+/// Kết quả các việc chạy nền khác (chạy CLI, đọc đĩa): về luồng giao diện qua một kênh chung.
+enum Bg {
+    Quota(CliKind, Result<Vec<QuotaItem>, String>),
+    AgyModels(Vec<(String, String)>),
+    /// Danh sách phiên đã lưu (đọc khi mở lịch sử) hoặc lỗi đọc / xoá.
+    History(Result<Vec<SessionSummary>, String>),
+}
+
+/// Việc khung chat nhờ app làm (app đọc rồi xoá sau mỗi lần vẽ).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Request {
+    /// Mở file trong trình soạn (ảnh đã gửi, link tới file trong repo).
+    OpenFile(PathBuf),
+    /// Hiện diff thư mục làm việc của file (đường dẫn tương đối so với repo) ở khung chi tiết.
+    ShowDiff(String),
+    /// Mở thư mục thành tab repo (worktree AI đang làm việc).
+    OpenRepo(PathBuf),
+    OpenSettings,
 }
 
 pub struct ChatApp {
@@ -45,7 +67,8 @@ pub struct ChatApp {
     pub input: String,
     pub history_dir: Option<PathBuf>,
     pub show_history: bool,
-    pub history: Vec<SessionSummary>,
+    /// Phiên đã lưu: `None` = đang đọc, `Err` = lỗi đọc / xoá.
+    pub history: Option<Result<Vec<SessionSummary>, String>>,
     pub waker: Option<cpui::Waker>,
     pub detect_started: bool,
     /// `--send`: gửi chữ trong ô nhập ngay khi dò xong CLI (chạy thử từ dòng lệnh).
@@ -60,29 +83,43 @@ pub struct ChatApp {
     pub close_requested: bool,
     pub composer_focused: bool,
     /// Lượt vừa xong chưa báo cho app.
-    pub finished_turns: Vec<(bool, String)>,
+    pub finished_turns: Vec<TurnDone>,
     /// Bề rộng panel lần vẽ trước (ẩn bớt chữ khi hẹp).
     pub panel_w: f32,
     /// Vùng panel trên cửa sổ (nhận ảnh kéo thả vào).
     pub panel_rect: cpui::Rect,
-    /// Ảnh đính kèm chờ gửi cùng tin nhắn kế tiếp (kéo thả từ Finder / dán Cmd+V).
+    /// Ảnh đính kèm chờ gửi cùng tin nhắn kế tiếp (nút đính kèm / kéo thả từ Finder / dán Cmd+V).
     pub images: Vec<PathBuf>,
     /// Lỗi đính kèm ảnh (file không phải ảnh, không lưu được ảnh dán).
     pub image_error: Option<String>,
     /// Ảnh thu nhỏ trong các tin đã gửi (110×76, bộ đệm riêng để không bị xoá khi đổi ảnh đính kèm).
     pub msg_thumbs: thumb::Thumbs,
-    /// File người dùng bấm mở trong khung chat (ảnh đã gửi): app đọc rồi mở trong trình soạn.
-    pub open_requests: Vec<PathBuf>,
-    /// Số dòng ô soạn tin (kéo thanh nắm ở mép trên để đổi, bấm đúp về mặc định); nhớ theo repo.
+    /// Việc nhờ app làm (mở file, xem diff, mở worktree, mở Cài đặt).
+    pub requests: Vec<Request>,
+    /// Số dòng ô soạn tin người dùng kéo thanh nắm ở mép trên để đặt; 0 = tự giãn theo nội dung (bấm đúp thanh
+    /// nắm để về tự giãn). Nhớ theo repo.
     pub input_rows: u32,
     /// Đang kéo thanh nắm: (y lúc bấm, số dòng lúc bấm).
     pub input_resize: Option<(f32, u32)>,
+    /// Bề rộng ô nhập lần vẽ trước (đếm dòng tự xuống khi tự giãn).
+    input_w: f32,
     /// Đoạn trích dẫn chờ gửi kèm tin nhắn kế tiếp (chuột phải lên câu trả lời của AI), hiện thành thẻ trên ô soạn.
     pub quotes: Vec<String>,
-    /// Vừa trích dẫn: đưa con trỏ vào ô soạn ở khung tới.
+    /// Đưa con trỏ vào ô soạn ở khung tới (trích dẫn, bấm gợi ý, phiên mới, mở panel).
     pub focus_composer: bool,
     /// Ảnh thu nhỏ của các ảnh đính kèm (giải mã một lần).
     pub thumbs: thumb::Thumbs,
+    /// Model của agy (lấy bằng `agy models` ở luồng nền).
+    pub agy_models: Vec<(String, String)>,
+    /// Hạn mức gói theo CLI.
+    pub quota: HashMap<CliKind, quota::Quota>,
+    bg_tx: Sender<Bg>,
+    bg_rx: Receiver<Bg>,
+}
+
+/// CLI cho phiên mới: theo Cài đặt, "Auto" thì CLI đầu tiên có trên máy, không có thì Claude.
+fn default_cli(setting: &str, bins: &[(CliKind, PathBuf)]) -> CliKind {
+    CliKind::from_id(setting).or_else(|| CliKind::ALL.into_iter().find(|k| bins.iter().any(|(b, _)| b == k))).unwrap_or_default()
 }
 
 impl ChatApp {
@@ -93,7 +130,7 @@ impl ChatApp {
     /// Như [`ChatApp::new`] với cài đặt cho trước (app có file cài đặt riêng).
     pub fn with_settings(repo: PathBuf, settings: Settings) -> Self {
         let history_dir = agent_history::default_base().map(|b| agent_history::history_dir(&b, &repo));
-        let cli = CliKind::from_id(&settings.agent_cli).unwrap_or_default();
+        let cli = default_cli(&settings.agent_cli, &[]);
         // Mở lại đúng các phiên Branchpad đang mở cho repo này (cùng thư mục lịch sử).
         let mut sessions = Vec::new();
         let mut active = 0;
@@ -112,7 +149,7 @@ impl ChatApp {
         }
         let next_id = sessions.len() as u64;
         let input_rows = settings.repo_state.get(&repo).map_or(0, |s| s.agent_input_rows);
-        let input_rows = if input_rows == 0 { view::INPUT_ROWS } else { input_rows };
+        let (bg_tx, bg_rx) = mpsc::channel();
         Self {
             repo,
             settings,
@@ -125,7 +162,7 @@ impl ChatApp {
             input: String::new(),
             history_dir,
             show_history: false,
-            history: Vec::new(),
+            history: None,
             waker: None,
             detect_started: false,
             autosend: false,
@@ -141,16 +178,21 @@ impl ChatApp {
             quotes: Vec::new(),
             input_rows,
             input_resize: None,
+            input_w: 0.0,
             msg_thumbs: thumb::Thumbs::default(),
-            open_requests: Vec::new(),
+            requests: Vec::new(),
             focus_composer: false,
+            agy_models: Vec::new(),
+            quota: HashMap::new(),
+            bg_tx,
+            bg_rx,
             bench: None,
             bench_scroll: 0.0,
         }
     }
 
     /// Cài đặt AI đổi trong màn Cài đặt (CLI mặc định, đường dẫn, model, quyền shell, token Claude):
-    /// nhận cài đặt mới và dò lại CLI + đọc lại token ở lần vẽ tới.
+    /// nhận cài đặt mới và dò lại CLI + đọc lại token ở lần vẽ tới; dò xong thì phiên trống theo CLI mặc định mới.
     pub fn apply_settings(&mut self, s: &Settings) {
         self.settings.agent_cli = s.agent_cli.clone();
         self.settings.claude_path = s.claude_path.clone();
@@ -160,6 +202,10 @@ impl ChatApp {
         self.settings.codex_model = s.codex_model.clone();
         self.settings.agy_model = s.agy_model.clone();
         self.settings.agent_allow_shell = s.agent_allow_shell;
+        let cli = self.default_cli();
+        for s in self.sessions.iter_mut().filter(|s| s.is_blank()) {
+            s.cli = cli;
+        }
         if self.detect.is_none() {
             self.bins.clear();
             self.detect_started = false;
@@ -168,6 +214,15 @@ impl ChatApp {
 
     fn binary(&self, kind: CliKind) -> Option<&PathBuf> {
         self.bins.iter().find(|(k, _)| *k == kind).map(|(_, p)| p)
+    }
+
+    /// Đã dò xong mà không thấy CLI `kind` trên máy.
+    pub(crate) fn missing(&self, kind: CliKind) -> bool {
+        self.detect_started && self.detect.is_none() && self.binary(kind).is_none()
+    }
+
+    pub(crate) fn default_cli(&self) -> CliKind {
+        default_cli(&self.settings.agent_cli, &self.bins)
     }
 
     fn config_model(&self, kind: CliKind) -> Option<String> {
@@ -181,6 +236,24 @@ impl ChatApp {
 
     fn current(&mut self) -> &mut Session {
         &mut self.sessions[self.active]
+    }
+
+    /// Thư mục worktree riêng của phiên (khác repo đang mở), nếu có.
+    pub(crate) fn worktree_dir(&self, s: &Session) -> Option<PathBuf> {
+        (!s.run_dir.as_os_str().is_empty() && s.run_dir != self.repo).then(|| s.run_dir.clone())
+    }
+
+    /// Chạy `job` ở luồng nền; kết quả về `drain_events` (đánh thức vòng lặp giao diện).
+    fn spawn_bg(&self, job: impl FnOnce() -> Option<Bg> + Send + 'static) {
+        let (tx, waker) = (self.bg_tx.clone(), self.waker.clone());
+        std::thread::spawn(move || {
+            if let Some(r) = job() {
+                let _ = tx.send(r);
+                if let Some(w) = waker {
+                    w.wake();
+                }
+            }
+        });
     }
 
     /// Dò CLI và đọc token ở luồng nền (đọc Keychain có thể chậm).
@@ -204,12 +277,70 @@ impl ChatApp {
         self.detect = Some(rx);
     }
 
+    /// Dò xong CLI: phiên trống theo CLI mặc định (Auto = CLI có trên máy), lấy model của agy, hạn mức gói.
+    fn detected(&mut self, d: Detected) {
+        self.bins = d.bins;
+        self.token = d.token;
+        self.detect = None;
+        let cli = self.default_cli();
+        for s in self.sessions.iter_mut().filter(|s| s.is_blank()) {
+            s.cli = cli;
+        }
+        if self.agy_models.is_empty() {
+            if let Some(bin) = self.binary(CliKind::Agy).cloned() {
+                self.spawn_bg(move || Some(Bg::AgyModels(branchpad_agent::list_models(CliKind::Agy, &bin))));
+            }
+        }
+        self.refresh_quota(self.sessions[self.active].cli, false);
+    }
+
+    /// Lấy hạn mức gói của `kind` ở luồng nền. `force = false`: bỏ qua nếu vừa lấy (< 5 phút).
+    pub fn refresh_quota(&mut self, kind: CliKind, force: bool) {
+        // Test không chạy CLI / gọi mạng thật (dò CLI trong test vẫn có thể thấy CLI trên máy).
+        if kind == CliKind::Codex || cfg!(test) {
+            return;
+        }
+        let Some(binary) = self.binary(kind).cloned() else { return };
+        let token = if kind == CliKind::Claude { self.token.clone() } else { None };
+        let q = self.quota.entry(kind).or_default();
+        if !q.wants(force, branchpad_core::now_unix()) {
+            return;
+        }
+        q.loading = true;
+        self.spawn_bg(move || Some(Bg::Quota(kind, branchpad_agent::fetch_quota(kind, &binary, token.as_ref()))));
+    }
+
+    /// Panel vừa mở: con trỏ vào ô soạn, lấy hạn mức gói nếu đã cũ.
+    pub fn opened(&mut self) {
+        self.focus_composer = true;
+        self.refresh_quota(self.sessions[self.active].cli, false);
+    }
+
     /// Đọc mọi sự kiện đã tới (thread nền đã gọi `wake`).
     fn drain_events(&mut self) {
         if let Some(d) = self.detect.as_ref().and_then(|r| r.try_recv().ok()) {
-            self.bins = d.bins;
-            self.token = d.token;
-            self.detect = None;
+            self.detected(d);
+        }
+        while let Ok(r) = self.bg_rx.try_recv() {
+            match r {
+                Bg::Quota(kind, result) => {
+                    let q = self.quota.entry(kind).or_default();
+                    q.loading = false;
+                    q.at = branchpad_core::now_unix();
+                    match result {
+                        Ok(items) => {
+                            q.items = items;
+                            q.error = None;
+                        }
+                        Err(e) => {
+                            eprintln!("branchpad-chat: cannot read {} quota: {e}", kind.label());
+                            q.error = Some(e);
+                        }
+                    }
+                }
+                Bg::AgyModels(models) => self.agy_models = models,
+                Bg::History(h) => self.history = Some(h),
+            }
         }
         let allow_shell = self.settings.agent_allow_shell;
         let mut finished = Vec::new();
@@ -218,8 +349,8 @@ impl ChatApp {
             let mut save = false;
             for ev in evs {
                 save |= matches!(ev, branchpad_agent::AgentEvent::Started { .. });
-                if s.apply(ev, &self.repo, allow_shell) {
-                    finished.push(i);
+                if let Some(done) = s.apply(ev, &self.repo, allow_shell) {
+                    finished.push((i, done));
                     save = true;
                 }
             }
@@ -231,17 +362,18 @@ impl ChatApp {
                 }
             }
         }
-        for i in finished {
-            let s = &mut self.sessions[i];
-            // Báo app: lượt xong (ok, dòng tổng kết) để chấm tab repo / Dock / thanh thông báo.
-            if let Some(Item::TurnEnd { ok, text }) = s.items.iter().rev().find(|it| matches!(it, Item::TurnEnd { .. })) {
-                if !s.last_stopped {
-                    self.finished_turns.push((*ok, text.clone()));
-                }
+        for (i, done) in finished {
+            // Hết lượt: hạn mức gói vừa bị dùng, lấy lại.
+            self.refresh_quota(self.sessions[i].cli, true);
+            // Báo app (chấm tab repo / Dock / thanh thông báo); bấm Dừng thì không.
+            let stopped = done.stopped;
+            if !stopped {
+                self.finished_turns.push(done);
             }
             // Như bản GPUI: lượt xong (kể cả lỗi) thì gửi tin chờ kế tiếp; bấm Dừng thì giữ hàng chờ lại.
+            let s = &mut self.sessions[i];
             let send_now = std::mem::take(&mut s.send_now);
-            if !s.queued.is_empty() && (!s.last_stopped || send_now) {
+            if !s.queued.is_empty() && (!stopped || send_now) {
                 let next = s.queued.remove(0);
                 self.send(i, next, None);
             }
@@ -278,6 +410,10 @@ impl ChatApp {
         };
         let waker = waker.or_else(|| self.waker.clone());
         let s = &mut self.sessions[i];
+        // Không hỏi tiếp được (phiên chỉ xem từ lịch sử, lượt đầu chưa chạy được): bắt đầu lại từ đầu.
+        if s.cli_session.is_none() {
+            s.clear_conversation();
+        }
         if s.title.is_empty() {
             // Tên phiên lấy dòng đầu phần chữ tự gõ (bỏ khối trích dẫn ở đầu và ảnh ở cuối).
             let shown = session::split_quotes(&session::split_images(&prompt).0).1;
@@ -369,8 +505,8 @@ impl ChatApp {
         (ids, (!cur.items.is_empty()).then(|| cur.record_id.clone()))
     }
 
-    /// Các lượt vừa xong từ lần gọi trước: (ok, dòng tổng kết).
-    pub fn take_finished(&mut self) -> Vec<(bool, String)> {
+    /// Các lượt vừa xong từ lần gọi trước.
+    pub fn take_finished(&mut self) -> Vec<TurnDone> {
         std::mem::take(&mut self.finished_turns)
     }
 
@@ -460,22 +596,24 @@ impl ChatApp {
 }
 
 impl ChatApp {
+    /// Phiên mới (nút "+"): CLI mặc định; phiên đang chọn còn trống thì dùng luôn, không mở thêm tab.
     pub fn new_session(&mut self) {
         self.show_history = false;
-        // Phiên đang chọn còn trống thì dùng luôn, không mở thêm tab.
+        self.focus_composer = true;
         if self.current().is_blank() {
             return;
         }
-        let cli = self.current().cli;
-        self.sessions.push(Session::new(self.next_id, cli));
+        self.sessions.push(Session::new(self.next_id, self.default_cli()));
         self.next_id += 1;
         self.active = self.sessions.len() - 1;
-        self.show_history = false;
     }
 
-    /// Model chọn được: có sẵn của CLI + model trong Cài đặt.
+    /// Model chọn được: có sẵn của CLI (agy: lấy từ `agy models`) + model trong Cài đặt.
     pub(crate) fn models(&self, kind: CliKind) -> Vec<(String, String)> {
-        let mut list: Vec<(String, String)> = kind.builtin_models().iter().map(|(v, l)| (v.to_string(), l.to_string())).collect();
+        let mut list: Vec<(String, String)> = match kind {
+            CliKind::Agy => self.agy_models.clone(),
+            _ => kind.builtin_models().iter().map(|(v, l)| (v.to_string(), l.to_string())).collect(),
+        };
         if let Some(m) = self.config_model(kind) {
             if !list.iter().any(|(v, _)| *v == m) {
                 list.insert(0, (m.clone(), m));
@@ -484,48 +622,96 @@ impl ChatApp {
         list
     }
 
-    fn history_list(&mut self, ui: &mut Ui<'_>) {
-        let mut open = None;
-        ui.scroll().w_fill().h_fill().p(10).gap(4).children(|ui| {
-            if self.history.is_empty() {
-                ui.empty(t!("agent.history.empty"));
-            }
-            for h in &self.history {
-                ui.key(&h.id, |ui| {
-                    let label = format!("{}  ·  {}  ·  {}", if h.title.is_empty() { t!("agent.session.new") } else { &h.title }, t!("agent.history.messages", n = h.messages), h.cli);
-                    if ui.button(label).ghost().w_fill().clicked() {
-                        open = Some(h.id.clone());
-                    }
-                });
-            }
+    /// Nút lịch sử: bật / tắt danh sách phiên đã lưu (đọc lại ở luồng nền mỗi lần mở).
+    pub(crate) fn toggle_history(&mut self) {
+        self.show_history = !self.show_history;
+        if !self.show_history {
+            return;
+        }
+        self.history = None;
+        let dir = self.history_dir.clone();
+        self.spawn_bg(move || {
+            Some(Bg::History(match dir {
+                Some(d) => agent_history::list_sessions(&d).map_err(|e| e.to_string()),
+                None => Ok(Vec::new()),
+            }))
         });
-        if let Some(id) = open {
-            if let Some(Ok(record)) = self.history_dir.as_deref().map(|d| agent_history::load_session(d, &id)) {
-                if let Some(i) = self.sessions.iter().position(|s| s.record_id == record.id) {
-                    self.active = i;
-                } else {
-                    let s = Session::from_record(self.next_id, record);
-                    self.next_id += 1;
-                    if self.sessions[self.active].is_blank() {
-                        self.sessions[self.active] = s;
-                    } else {
-                        self.sessions.push(s);
-                        self.active = self.sessions.len() - 1;
-                    }
-                }
-            }
+    }
+
+    /// Mở một phiên đã lưu thành tab (đã mở thì chuyển sang tab đó; tab đang chọn còn trống thì thay luôn).
+    pub(crate) fn open_history(&mut self, id: &str) {
+        if let Some(i) = self.sessions.iter().position(|s| s.record_id == id) {
+            self.active = i;
             self.show_history = false;
+            return;
+        }
+        let Some(dir) = self.history_dir.as_deref() else { return };
+        match agent_history::load_session(dir, id) {
+            Ok(record) => {
+                let s = Session::from_record(self.next_id, record);
+                self.next_id += 1;
+                if self.sessions[self.active].is_blank() {
+                    self.sessions[self.active] = s;
+                } else {
+                    self.sessions.push(s);
+                    self.active = self.sessions.len() - 1;
+                }
+                self.show_history = false;
+            }
+            Err(e) => self.history = Some(Err(e.to_string())),
+        }
+    }
+
+    /// Xoá một phiên khỏi lịch sử (bỏ khỏi danh sách ngay, xoá file ở luồng nền).
+    pub(crate) fn delete_history(&mut self, id: String) {
+        let Some(dir) = self.history_dir.clone() else { return };
+        if let Some(Ok(list)) = &mut self.history {
+            list.retain(|h| h.id != id);
+        }
+        self.spawn_bg(move || agent_history::delete_session(&dir, &id).err().map(|e| Bg::History(Err(e.to_string()))));
+    }
+
+    /// Bấm link trong khung chat: URL mở bằng trình duyệt; đường dẫn file trong repo / nơi AI chạy (có thể kèm
+    /// `#L10` / `:10`) mở trong trình soạn.
+    fn open_link(&mut self, target: &str, run_dir: &Path) {
+        if ["http://", "https://", "mailto:"].iter().any(|p| target.starts_with(p)) {
+            if let Err(e) = std::process::Command::new("open").arg(target).spawn() {
+                eprintln!("branchpad-chat: cannot open {target}: {e}");
+            }
+            return;
+        }
+        let path = target.strip_prefix("file://").unwrap_or(target);
+        let path = path.split('#').next().unwrap_or(path);
+        // `src/lib.rs:42` / `src/lib.rs:42:7`: bỏ số dòng / cột.
+        let mut path = path;
+        while let Some((head, tail)) = path.rsplit_once(':') {
+            if tail.is_empty() || !tail.bytes().all(|b| b.is_ascii_digit()) {
+                break;
+            }
+            path = head;
+        }
+        let bases = [run_dir, self.repo.as_path()];
+        let found = bases.iter().filter(|b| !b.as_os_str().is_empty()).map(|b| b.join(path)).find(|p| p.is_file() && bases.iter().any(|b| !b.as_os_str().is_empty() && p.starts_with(b)));
+        if let Some(p) = found {
+            self.requests.push(Request::OpenFile(p));
         }
     }
 
     fn chat(&mut self, ui: &mut Ui<'_>) {
         let c = self.chrome(ui);
+        let kind = self.sessions[self.active].cli;
+        if self.missing(kind) {
+            self.missing_cli(ui, kind, &c);
+            return;
+        }
         if self.sessions[self.active].items.is_empty() {
             if let Some(text) = self.welcome(ui, &c) {
                 self.input = text.to_string();
+                self.focus_composer = true;
             }
             return;
         }
+        let worktree = self.worktree_dir(&self.sessions[self.active]);
         let s = &mut self.sessions[self.active];
         let running = s.is_running();
         let mut acts: Vec<view::Act> = Vec::new();
@@ -620,17 +806,31 @@ impl ChatApp {
                 ui.set_scroll_offset(&area, total * frac);
             }
         }
-        self.open_requests.extend(acts.iter().filter_map(|a| if let view::Act::Open(p) = a { Some(p.clone()) } else { None }));
-        let quoted: Vec<String> = acts.iter().filter_map(|a| if let view::Act::Quote(q) = a { Some(q.clone()) } else { None }).collect();
-        view::apply(s, acts);
-        for q in quoted {
-            if !self.quotes.contains(&q) {
-                self.quotes.push(q);
+        let run_dir = s.run_dir.clone();
+        let mut links = Vec::new();
+        for a in &acts {
+            match a {
+                view::Act::Open(p) => self.requests.push(Request::OpenFile(p.clone())),
+                // File AI sửa trong worktree riêng: mở worktree thành tab để xem diff ở đó (bản GPUI).
+                view::Act::ViewDiff(rel) => self.requests.push(match &worktree {
+                    Some(dir) => Request::OpenRepo(dir.clone()),
+                    None => Request::ShowDiff(rel.clone()),
+                }),
+                view::Act::Link(target) => links.push(target.clone()),
+                view::Act::Quote(q) => {
+                    if !self.quotes.contains(q) {
+                        self.quotes.push(q.clone());
+                    }
+                    self.focus_composer = true;
+                }
+                _ => {}
             }
-            self.focus_composer = true;
+        }
+        view::apply(&mut self.sessions[self.active], acts);
+        for target in links {
+            self.open_link(&target, &run_dir);
         }
     }
-
 }
 
 /// Khoảng cách giữa các dòng chat (nằm trong dòng để chiều cao đo được gồm cả nó).
@@ -652,7 +852,6 @@ fn chat_rows(items: &[Item]) -> Vec<(usize, usize)> {
     }
     rows
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -827,12 +1026,12 @@ mod tests {
                 ctx.input.released = true;
                 ctx.frame(&mut target, &mut app);
                 ctx.input.released = false;
-                if !app.0.open_requests.is_empty() {
+                if !app.0.requests.is_empty() {
                     break 'scan;
                 }
             }
         }
-        assert_eq!(app.0.open_requests, vec![icon.clone()]);
+        assert_eq!(app.0.requests, vec![Request::OpenFile(icon.clone())]);
         if let Ok(out) = std::env::var("BP_SENT_IMG_SNAP") {
             snapshot::render(&mut app.0, 460.0, 400.0, true, std::path::Path::new(&out), |_| false).unwrap();
         }
@@ -884,8 +1083,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Kéo thanh nắm ở mép trên ô soạn: lên thì ô cao thêm, xuống thì thấp lại (tối thiểu mặc định), bấm đúp về
-    /// mặc định. Ảnh `BP_COMPOSER_SNAP` để xem bằng mắt.
+    /// Ô soạn tự giãn theo nội dung (2..10 dòng); kéo thanh nắm ở mép trên: lên thì ô cao thêm, xuống thì thấp lại
+    /// (tối thiểu 2 dòng), giữ cỡ đã kéo; bấm đúp về tự giãn. Ảnh `BP_COMPOSER_SNAP` để xem bằng mắt.
     #[test]
     fn composer_resizes_by_dragging_its_top_edge() {
         let dir = std::env::temp_dir().join(format!("bp-grip-{}", std::process::id()));
@@ -908,11 +1107,11 @@ mod tests {
             ctx.input.released = false;
             ctx.frame(&mut target, app);
         };
-        // Tìm thanh nắm: dò từ dưới lên, kéo lên 100 px tới khi số dòng đổi.
+        // Tìm thanh nắm: dò từ dưới lên, kéo lên 100 px tới khi đặt cỡ tay.
         let mut grip = None;
         for y in (300..690).rev().step_by(2) {
             drag(&mut ctx, &mut app, y as f32, y as f32 - 100.0);
-            if app.0.input_rows != view::INPUT_ROWS {
+            if app.0.input_rows != 0 {
                 grip = Some(y as f32);
                 break;
             }
@@ -925,6 +1124,127 @@ mod tests {
         // Thanh nắm đã lên 100 px theo ô; kéo xuống thật xa: về tối thiểu.
         drag(&mut ctx, &mut app, y - 100.0, y + 400.0);
         assert_eq!(app.0.input_rows, view::INPUT_ROWS);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// "Auto" chọn CLI đầu tiên có trên máy (bản GPUI `default_cli`), không có thì Claude; Cài đặt chọn sẵn thì theo đó.
+    #[test]
+    fn default_cli_prefers_setting_then_installed() {
+        let codex = vec![(CliKind::Codex, PathBuf::from("/x/codex")), (CliKind::Agy, PathBuf::from("/x/agy"))];
+        assert_eq!(default_cli("", &codex), CliKind::Codex);
+        assert_eq!(default_cli("agy", &codex), CliKind::Agy);
+        assert_eq!(default_cli("", &[]), CliKind::Claude);
+        // Dò xong: phiên trống theo CLI mặc định mới, phiên đã chat giữ nguyên.
+        let mut app = ChatApp::with_settings(std::env::temp_dir(), Settings::default());
+        app.sessions.push(Session::new(1, CliKind::Claude));
+        app.sessions[1].items.push(Item::User("x".into()));
+        app.detected(Detected { bins: codex, token: None });
+        assert_eq!((app.sessions[0].cli, app.sessions[1].cli), (CliKind::Codex, CliKind::Claude));
+        app.sessions[0].items.push(Item::User("y".into()));
+        app.new_session();
+        assert_eq!(app.sessions[app.active].cli, CliKind::Codex, "new tab uses the default CLI");
+    }
+
+    /// Gửi trong phiên không hỏi tiếp được (mở từ lịch sử, "view only"): bỏ cuộc chat cũ, bắt đầu lại.
+    #[test]
+    fn sending_without_a_cli_session_starts_over() {
+        let dir = std::env::temp_dir().join(format!("bp-over-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = ChatApp::with_settings(dir.clone(), Settings::default());
+        app.bins = vec![(CliKind::Claude, PathBuf::from("/usr/bin/true"))];
+        let s = &mut app.sessions[0];
+        s.items = vec![Item::User("cũ".into()), Item::Text("trả lời cũ".into()), Item::File("a.rs".into())];
+        s.changed.insert(dir.join("a.rs"));
+        app.send(0, "mới".into(), None);
+        let s = &app.sessions[0];
+        assert!(matches!(s.items.as_slice(), [Item::User(t)] if t == "mới"), "{}", s.items.len());
+        assert!(s.changed.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Bấm "View diff" trên thẻ file: báo app hiện diff; phiên chạy trong worktree khác thì mở worktree đó.
+    #[test]
+    fn view_diff_on_a_file_card() {
+        let dir = std::env::temp_dir().join(format!("bp-diff-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = Host(ChatApp::with_settings(dir.clone(), Settings::default()));
+        app.0.sessions[0].items = vec![Item::User("sửa".into()), Item::File("src/main.rs".into())];
+        let mut target = Offscreen::new(460.0, 600.0, 1.0).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        let mut click = |ctx: &mut Context, app: &mut Host| {
+            for _ in 0..4 {
+                ctx.frame(&mut target, app);
+            }
+            for y in (40..500).step_by(6) {
+                ctx.input.pointer = Some((300.0, y as f32));
+                (ctx.input.pressed, ctx.input.down) = (true, true);
+                ctx.frame(&mut target, app);
+                (ctx.input.pressed, ctx.input.down, ctx.input.released) = (false, false, true);
+                ctx.frame(&mut target, app);
+                ctx.input.released = false;
+                if !app.0.requests.is_empty() {
+                    return std::mem::take(&mut app.0.requests);
+                }
+            }
+            Vec::new()
+        };
+        assert_eq!(click(&mut ctx, &mut app), vec![Request::ShowDiff("src/main.rs".into())]);
+        let wt = dir.join("wt");
+        app.0.sessions[0].run_dir = wt.clone();
+        assert_eq!(click(&mut ctx, &mut app), vec![Request::OpenRepo(wt)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Ảnh soát giao diện (đặt `BP_CHAT_SNAPS=/thư/mục`): markdown đầy đủ, màn thiếu CLI, lịch sử phiên, hạn mức gói.
+    #[test]
+    fn panel_snapshots() {
+        let Ok(out) = std::env::var("BP_CHAT_SNAPS").map(PathBuf::from) else { return };
+        let dir = std::env::temp_dir().join(format!("bp-snaps-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let reply = "## Đã sửa\n\nĐổi `load_config` thành **read_settings**, ~~bỏ~~ hàm cũ. Xem [README](README.md) hoặc https://example.com/docs.\n\n\
+1. Sửa parser\n   - thêm test\n     - ca rỗng\n   - [x] chạy lại\n   - [ ] cập nhật docs\n2. Dọn code\n\n\
+| File | Thay đổi | Ghi chú |\n|---|:--:|---|\n| `src/lib.rs` | +12 −3 | đổi tên hàm, thêm một nhánh xử lý lỗi dài để xem ô tự xuống dòng |\n| `README.md` | +1 | |\n\n---\n\n\
+```rust\nfn main() {\n    let x = 42; // trả lời\n    println!(\"{x}\");\n}\n```\n\n> Ghi chú: chạy `cargo test` trước khi gửi.";
+        let mut app = ChatApp::with_settings(dir.clone(), Settings::default());
+        app.detect_started = true;
+        app.bins = vec![(CliKind::Claude, PathBuf::from("/usr/bin/true"))];
+        app.quota.insert(
+            CliKind::Claude,
+            quota::Quota {
+                items: vec![
+                    QuotaItem { name: "Session · 5h".into(), remaining: Some(88), reset: Some("@9999999999".into()) },
+                    QuotaItem { name: "Week · 7d".into(), remaining: Some(31), reset: None },
+                ],
+                at: 1,
+                ..Default::default()
+            },
+        );
+        let s = &mut app.sessions[0];
+        s.cli_session = Some("x".into());
+        s.title = "Đổi tên hàm".into();
+        s.items = vec![
+            Item::User("Đổi tên **load_config** giúp, xem [file](src/lib.rs)".into()),
+            Item::Text(reply.into()),
+            Item::File("src/lib.rs".into()),
+            Item::Warning("Lệnh `cargo test` **bị chặn**: bật quyền shell trong Cài đặt.".into()),
+            Item::Permission { id: String::new(), tool: "Bash".into(), detail: "cargo test".into(), input: serde_json::Value::Null, state: session::PermState::AllowedAlways },
+            Item::TurnEnd { ok: true, text: "Done  ·  $0.02".into() },
+        ];
+        app.input = "dòng 1\ndòng 2\ndòng 3\ndòng 4".into();
+        snapshot::render(&mut app, 520.0, 1400.0, true, &out.join("chat-markdown.png"), |_| false).unwrap();
+        // Thiếu CLI.
+        let mut app = ChatApp::with_settings(dir.clone(), Settings::default());
+        app.detect_started = true;
+        app.bins = vec![(CliKind::Agy, PathBuf::from("/usr/bin/true"))];
+        snapshot::render(&mut app, 440.0, 600.0, true, &out.join("chat-missing.png"), |_| false).unwrap();
+        // Lịch sử phiên.
+        let now = branchpad_core::now_unix();
+        app.show_history = true;
+        app.history = Some(Ok(vec![
+            SessionSummary { id: "a".into(), cli: "claude".into(), title: "Sửa lỗi crash khi danh sách rỗng".into(), updated: now - 300, messages: 4, can_resume: true },
+            SessionSummary { id: "b".into(), cli: "codex".into(), title: String::new(), updated: now - 90_000, messages: 1, can_resume: false },
+        ]));
+        snapshot::render(&mut app, 440.0, 400.0, false, &out.join("chat-history.png"), |_| false).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

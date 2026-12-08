@@ -4,9 +4,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 
-use branchpad_chat::ChatApp;
+use branchpad_chat::{ChatApp, Request};
 use branchpad_core::git::{
-    EntryKind, GitRef, PullMode, Repo, RepoState, SequenceStep, StashEntry, Status, StatusIndex,
+    EntryKind, GitRef, PullMode, Repo, RepoState, SequenceStep, StashEntry, Status, StatusIndex, WorkingSide,
 };
 use branchpad_core::{FileTree, Settings, WatchBatch, Watcher};
 use cpui::{IconName, Ui, Waker};
@@ -96,6 +96,8 @@ pub struct RepoTab {
     left_w: f32,
     center_w: f32,
     editor_w: f32,
+    /// Bề rộng panel AI (dùng chung mọi repo, `Settings::agent_panel_width`; Workspace lưu khi kéo đổi).
+    pub agent_w: f32,
     pub history_h: f32,
     pub jobs: Jobs,
     _watcher: Option<Watcher>,
@@ -228,6 +230,7 @@ impl RepoTab {
             left_w: if state.left_w > 0.0 { state.left_w } else { 280.0 },
             center_w: if state.center_w > 0.0 { state.center_w } else { 560.0 },
             editor_w: if state.editor_w > 0.0 { state.editor_w } else { 560.0 },
+            agent_w: settings.agent_panel_width,
             history_h: if state.history_h > 0.0 { state.history_h } else { 420.0 },
             jobs: Jobs::new(waker),
             _watcher: watcher,
@@ -393,10 +396,17 @@ impl RepoTab {
             self.detail.refresh_working(&self.repo);
         }
         self.chat.poll();
-        // AI xong một lượt: thanh thông báo + chấm trên tab repo (xanh xong / đỏ lỗi) như bản GPUI.
-        for (ok, text) in self.chat.take_finished() {
-            self.note(t!("agent.done.no_files", msg = &text), !ok);
-            self.unread = Some(ok);
+        // AI xong một lượt: chấm trên tab repo (xanh xong / đỏ lỗi); xong không lỗi thì thêm thanh thông báo
+        // (số file đã sửa, câu tổng kết) như bản GPUI.
+        for done in self.chat.take_finished() {
+            if done.ok {
+                let text = match done.files {
+                    0 => t!("agent.done.no_files", msg = &done.summary),
+                    n => t!("agent.done.files", n = n, msg = &done.summary),
+                };
+                self.note(text, false);
+            }
+            self.unread = Some(done.ok);
         }
     }
 
@@ -436,6 +446,9 @@ impl RepoTab {
         }
         if ui.action(Command::ToggleAgent) {
             self.show_agent = !self.show_agent;
+            if self.show_agent {
+                self.chat.opened();
+            }
         }
         if ui.action(Command::FilesTab) {
             self.switch_side(SideTab::Files);
@@ -636,6 +649,24 @@ impl RepoTab {
         self.git(t!("sidebar.op.checkout").into(), done, move |r| r.checkout(&name));
     }
 
+    /// "View diff" trên thẻ file của panel AI: diff thư mục làm việc của file ở khung chi tiết, chọn file ở tab
+    /// Thay đổi (bản GPUI `show_file_changes`).
+    fn show_file_changes(&mut self, rel: &str) {
+        let rel = Path::new(rel).strip_prefix(self.repo.workdir()).map_or(rel.to_string(), |p| p.to_string_lossy().into_owned());
+        let side = match self.status.entries.iter().find(|e| e.path == rel) {
+            Some(e) if e.kind == EntryKind::Untracked => WorkingSide::Untracked,
+            Some(e) if e.is_staged() && !e.is_unstaged() => WorkingSide::Staged,
+            _ => WorkingSide::Unstaged,
+        };
+        if !self.center_visible() {
+            self.switch_side(SideTab::Changes);
+        }
+        let key = (rel.clone(), side as u8);
+        self.change_sel = [key.clone()].into();
+        self.change_anchor = Some(key);
+        self.detail = Detail::working(&self.repo, rel, side);
+    }
+
     pub fn open_in_editor(&mut self, path: &Path) {
         self.show_editor = true;
         let base = self.git_base(path);
@@ -713,9 +744,14 @@ impl RepoTab {
                         warning: p.warning,
                     });
                     tab.chat.show(ui);
-                    // Bấm ảnh đã gửi trong khung chat: mở trong trình soạn (trình xem ảnh).
-                    for path in std::mem::take(&mut tab.chat.open_requests) {
-                        tab.open_in_editor(&path);
+                    for req in std::mem::take(&mut tab.chat.requests) {
+                        match req {
+                            // Ảnh đã gửi, link tới file: mở trong trình soạn.
+                            Request::OpenFile(path) => tab.open_in_editor(&path),
+                            Request::ShowDiff(rel) => tab.show_file_changes(&rel),
+                            Request::OpenRepo(dir) => tab.open_requests.push(dir),
+                            Request::OpenSettings => ui.trigger(Command::OpenSettings),
+                        }
                     }
                     if std::mem::take(&mut tab.chat.close_requested) {
                         tab.show_agent = false;
@@ -739,7 +775,10 @@ impl RepoTab {
             }
             let max = (avail - rest.iter().map(|p| min_w(*p)).sum::<f32>()).max(min_w(first));
             let min = min_w(first).min(max);
+            // Cột ngay trước panel AI lấy phần còn lại sau bề rộng đã nhớ của panel AI.
+            let before_agent = rest == [Pane::Agent];
             let shown = match first {
+                _ if before_agent => avail - tab.agent_w,
                 Pane::Side => tab.left_w,
                 Pane::Center => tab.center_w,
                 _ => tab.editor_w,
@@ -755,6 +794,7 @@ impl RepoTab {
                 return;
             }
             match first {
+                _ if before_agent => tab.agent_w = avail - w,
                 Pane::Side => tab.left_w = w,
                 Pane::Center => tab.center_w = w,
                 _ => tab.editor_w = w,

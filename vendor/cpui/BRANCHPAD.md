@@ -32,4 +32,8 @@ Bản gốc: crate `cpui` 0.1.4 trên crates.io, dùng qua `[patch.crates-io]` t
 - `src/context.rs` + `src/context/text.rs` (`select_text`) + `src/ui.rs` (`Ui::selected_text`): app đọc được chữ
   đang bôi đen trong nhãn `selectable` (bản gốc chỉ cho Cmd+C chép). Panel AI dùng để trích dẫn câu trả lời.
 
+- `src/context/text.rs` (`select_text`, `selectable_near`, `select_across`) + `src/context.rs`
+  (`text_selection_end`): kéo chọn chữ xuyên nhiều nhãn `selectable` (đoạn văn, dòng danh sách… của câu trả lời
+  AI), chép nối bằng xuống dòng. Bản gốc chỉ chọn trong một nhãn nên chỉ bôi đen được một đoạn / một dòng.
+
 Lên phiên bản cpui mới: bỏ patch nếu bản mới đã có giới hạn frame, không thì chép lại các chỗ `[Branchpad]`.

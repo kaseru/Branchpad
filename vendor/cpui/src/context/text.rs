@@ -354,6 +354,7 @@ impl Context {
         // Keep the selection when pressing a handle or the edit menu.
         let on_touch_ui = self.hot.is_some_and(|id| self.touch.contains(id));
         if self.input.pressed && !on_touch_ui {
+            self.text_selection_end = None;
             self.text_selection = hit.map(|((id, node), at)| {
                 let pos = self.text_offset(renderer, node, at);
                 let s = self.text_of_node(node);
@@ -395,7 +396,16 @@ impl Context {
             && self.dragged()
             && let Some(at) = self.input.pointer
         {
-            cursor.move_to(self.text_offset(renderer, node, at), true);
+            // [Branchpad] Kéo ra khỏi nhãn sang nhãn chọn được khác (đoạn văn / dòng kế tiếp): chọn xuyên nhãn.
+            match self.selectable_near(at, node).filter(|&(other, _)| other != id) {
+                Some((other, other_node)) => {
+                    self.text_selection_end = Some((other, self.text_offset(renderer, other_node, at)));
+                }
+                None => {
+                    self.text_selection_end = None;
+                    cursor.move_to(self.text_offset(renderer, node, at), true);
+                }
+            }
         }
         cursor = cursor.clamp(self.text_of_node(node));
         if self.touch.owner == Some(id) {
@@ -416,6 +426,17 @@ impl Context {
         }
         if self.input.keys.contains(&Key::Escape) {
             cursor = Cursor::at(cursor.caret);
+            self.text_selection_end = None;
+        }
+        // [Branchpad] Chọn xuyên nhiều nhãn: tô từng nhãn trong khoảng, chép nối bằng xuống dòng.
+        if let Some(text) = self.select_across(id, node, cursor) {
+            self.claim_keys(KeySet::of(&[Key::Escape, Key::Copy]));
+            if self.input.keys.contains(&Key::Copy) && self.focus.is_none() {
+                self.clipboard = Some(text.clone());
+            }
+            self.selected_text = Some(text);
+            self.text_selection = Some((id, cursor));
+            return;
         }
         let range = cursor.selection();
         if !range.is_empty() {
@@ -439,6 +460,60 @@ impl Context {
         {
             *selection = range.start as u32..range.end as u32;
         }
+    }
+
+    /// [Branchpad] Nhãn chọn được dưới `at` (cùng lớp với `anchor`); ở khoảng trống thì nhãn gần nhất phía trên
+    /// (trên cả thì nhãn đầu tiên).
+    fn selectable_near(&self, (x, y): (f32, f32), anchor: u32) -> Option<(Id, u32)> {
+        let layer = self.layers[anchor as usize];
+        let list = self.selectables.iter().filter(|&&(_, n)| self.layers[n as usize] == layer);
+        let mut above: Option<(Id, u32, f32)> = None;
+        let mut first: Option<(Id, u32, f32)> = None;
+        for &(id, n) in list {
+            let r = self.content_box(n);
+            if r.contains(x, y) {
+                return Some((id, n));
+            }
+            if r.y <= y && above.is_none_or(|(_, _, top)| r.y >= top) {
+                above = Some((id, n, r.y));
+            }
+            if first.is_none_or(|(_, _, top)| r.y < top) {
+                first = Some((id, n, r.y));
+            }
+        }
+        above.or(first).map(|(id, n, _)| (id, n))
+    }
+
+    /// [Branchpad] Khi đầu kia của vùng chọn nằm ở nhãn khác: đặt vùng tô cho mọi nhãn từ nhãn đầu tới nhãn
+    /// cuối (theo thứ tự khai báo) và trả về chữ đã chọn. `None` khi chỉ chọn trong một nhãn.
+    fn select_across(&mut self, id: Id, node: u32, cursor: Cursor) -> Option<String> {
+        let (end_id, end_pos) = self.text_selection_end?;
+        let list: Vec<(Id, u32)> = self.selectables.clone();
+        let a = list.iter().position(|&(i, _)| i == id)?;
+        let Some(e) = list.iter().position(|&(i, _)| i == end_id) else {
+            self.text_selection_end = None;
+            return None;
+        };
+        let end_node = list[e].1;
+        let (lo, hi) = (a.min(e), a.max(e));
+        let mut parts = Vec::new();
+        for &(_, n) in &list[lo..=hi] {
+            let len = self.text_of_node(n).len();
+            let range = if n == node {
+                if a < e { cursor.anchor.min(len)..len } else { 0..cursor.anchor.min(len) }
+            } else if n == end_node {
+                let p = end_pos.min(len);
+                if a < e { 0..p } else { p..len }
+            } else {
+                0..len
+            };
+            let range = self.text_of_node(n).get(range.clone()).map_or(0..0, |_| range);
+            parts.push(self.text_of_node(n)[range.clone()].to_owned());
+            if let Content::Text { selection, .. } | Content::Rich { selection, .. } = &mut self.elements[n as usize] {
+                *selection = range.start as u32..range.end as u32;
+            }
+        }
+        Some(parts.join("\n"))
     }
 
     fn text_of_node(&self, node: u32) -> &str {

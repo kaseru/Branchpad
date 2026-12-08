@@ -104,3 +104,45 @@ fn double_click_in_a_text_input_keeps_the_whole_word() {
     }
     assert_eq!(d.copied().as_deref(), Some("alpha"));
 }
+
+/// [Branchpad] Ba nhãn chọn được xếp dọc (như đoạn văn / dòng danh sách của câu trả lời AI).
+struct Lines;
+
+impl App for Lines {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        ui.container(Style::column().p(20).gap(10).w(360)).children(|ui| {
+            ui.text("first line").selectable();
+            ui.text("second line").selectable();
+            ui.text("third line").selectable();
+        });
+    }
+}
+
+/// [Branchpad] Kéo từ nhãn này sang nhãn khác chọn xuyên các nhãn (cả xuôi lẫn ngược, cả khi thả ở khoảng
+/// trống giữa hai nhãn); chép nối bằng xuống dòng.
+#[test]
+fn dragging_selects_across_labels() {
+    let mut r = Offscreen::new(400.0, 300.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::light());
+    let mut app = Lines;
+    ctx.frame(&mut r, &mut app);
+    let mut drag = |ctx: &mut Context, from: (f32, f32), to: (f32, f32)| {
+        ctx.input.pointer = Some(from);
+        (ctx.input.pressed, ctx.input.down) = (true, true);
+        ctx.frame(&mut r, &mut app);
+        ctx.input.pointer = Some(to);
+        ctx.frame(&mut r, &mut app);
+        (ctx.input.released, ctx.input.down) = (true, false);
+        ctx.frame(&mut r, &mut app);
+        ctx.input.keys.push(Key::Copy);
+        ctx.frame(&mut r, &mut app).clipboard
+    };
+    // Lines are 16 tall with a gap of 10: tops at 20, 46, 72.
+    assert_eq!(drag(&mut ctx, (21.0, 28.0), (390.0, 80.0)).as_deref(), Some("first line\nsecond line\nthird line"));
+    // Backwards from inside the third line: from its start up to where the press was.
+    let up = drag(&mut ctx, (50.0, 80.0), (21.0, 28.0)).unwrap();
+    let rest = up.strip_prefix("first line\nsecond line\n").unwrap_or_else(|| panic!("{up:?}"));
+    assert!(!rest.is_empty() && "third line".starts_with(rest), "{up:?}");
+    // Released in the gap below the second line: up to its end.
+    assert_eq!(drag(&mut ctx, (21.0, 28.0), (200.0, 67.0)).as_deref(), Some("first line\nsecond line"));
+}

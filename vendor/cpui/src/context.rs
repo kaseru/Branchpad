@@ -411,6 +411,8 @@ pub struct Context {
     pub(crate) text_selection: Option<(Id, Cursor)>,
     /// [Branchpad] Chữ đang bôi đen trong nhãn chọn được (`Ui::selected_text`).
     pub(crate) selected_text: Option<String>,
+    /// [Branchpad] Kéo chọn sang nhãn khác: (nhãn, vị trí byte) của đầu kia; `text_selection` giữ nhãn bắt đầu.
+    pub(crate) text_selection_end: Option<(Id, usize)>,
     pub(crate) editables: Vec<Id>,
     /// Touch selection handles and edit menu.
     pub(crate) touch: touch::TouchSelection,
@@ -685,6 +687,7 @@ impl Context {
             selectables: Vec::new(),
             text_selection: None,
             selected_text: None,
+            text_selection_end: None,
             editables: Vec::new(),
             touch: touch::TouchSelection::default(),
             menu_items: Vec::new(),

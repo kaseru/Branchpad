@@ -830,4 +830,49 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// Kéo chọn xuyên các đoạn / dòng danh sách của câu trả lời rồi Cmd+C: chép đủ các dòng (trước đây chỉ
+    /// chọn được trong một dòng). Ảnh `BP_SELECT_SNAP` để xem vùng tô bằng mắt.
+    #[test]
+    fn selecting_across_reply_lines_copies_them() {
+        let dir = std::env::temp_dir().join(format!("bp-sel-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = Host(ChatApp::with_settings(dir.clone(), Settings::default()));
+        app.0.sessions[0].items.push(Item::Text("Đã sửa xong:\n\n- đổi tên hàm\n- thêm test\n- cập nhật README".into()));
+        let mut target = Offscreen::new(460.0, 600.0, 1.0).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        for _ in 0..4 {
+            ctx.frame(&mut target, &mut app);
+        }
+        // Dòng đầu của câu trả lời: chuột phải dò từ trên xuống (trích cả tin = trúng câu trả lời).
+        let mut top = None;
+        for y in (40..400).step_by(4) {
+            ctx.input.pointer = Some((70.0, y as f32));
+            ctx.input.secondary = true;
+            ctx.frame(&mut target, &mut app);
+            ctx.input.secondary = false;
+            ctx.frame(&mut target, &mut app);
+            if !app.0.quotes.is_empty() {
+                top = Some(y as f32);
+                break;
+            }
+        }
+        let y = top.expect("found the reply") + 4.0;
+        app.0.quotes.clear();
+        ctx.input.pointer = Some((66.0, y));
+        (ctx.input.pressed, ctx.input.down) = (true, true);
+        ctx.frame(&mut target, &mut app);
+        ctx.input.pointer = Some((420.0, y + 110.0));
+        ctx.frame(&mut target, &mut app);
+        (ctx.input.released, ctx.input.down) = (true, false);
+        ctx.frame(&mut target, &mut app);
+        if let Ok(out) = std::env::var("BP_SELECT_SNAP") {
+            let snap = target.snapshot();
+            snapshot::write_png(std::path::Path::new(&out), snap.width, snap.height, &snap.pixels).unwrap();
+        }
+        ctx.input.keys.push(cpui::Key::Copy);
+        let copied = ctx.frame(&mut target, &mut app).clipboard.unwrap_or_default();
+        assert!(copied.contains("đổi tên hàm") && copied.contains("thêm test") && copied.contains("cập nhật README"), "{copied:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

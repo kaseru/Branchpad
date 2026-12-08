@@ -43,7 +43,7 @@ pub fn render_with<A: App>(app: &mut A, width: f32, height: f32, theme: Theme, o
 }
 
 /// PNG RGB 8 bit, nén "stored" (không nén): đủ cho ảnh chụp thử, không cần thêm thư viện.
-fn write_png(path: &Path, w: u32, h: u32, pixels: &[u32]) -> std::io::Result<()> {
+pub fn write_png(path: &Path, w: u32, h: u32, pixels: &[u32]) -> std::io::Result<()> {
     let mut raw = Vec::with_capacity((w as usize * 3 + 1) * h as usize);
     for row in pixels.chunks(w as usize) {
         raw.push(0);

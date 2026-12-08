@@ -2,7 +2,7 @@
 //! song song với bản GPUI); repo đang mở chỉ nhớ trong phiên chạy.
 
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex};
 
 use branchpad_core::Settings;
@@ -19,8 +19,11 @@ pub const SETTINGS_FILE: &str = "settings-cpui.json";
 /// Số luồng nạp repo cùng lúc (mỗi luồng chạy lần lượt vài lệnh `git`).
 const LOAD_WORKERS: usize = 4;
 
-/// Repo được mở ở luồng nền: (thứ tự, đường dẫn đã yêu cầu, kết quả).
-type Loaded = (usize, PathBuf, Result<Preload, String>);
+/// Repo được mở ở luồng nền: (thứ tự, đường dẫn đã yêu cầu, các repo tìm thấy và kết quả mở từng cái).
+type Loaded = (usize, PathBuf, Vec<(PathBuf, Result<Preload, String>)>);
+
+/// Tab repo đang được kéo (chỉ số) để đổi thứ tự.
+struct TabDrag(usize);
 
 pub struct Workspace {
     settings: Settings,
@@ -59,6 +62,10 @@ pub struct Workspace {
     boot_end: usize,
     loaded_tx: mpsc::Sender<Loaded>,
     loaded_rx: mpsc::Receiver<Loaded>,
+    /// File thả vào cửa sổ / mở từ Dock chờ repo chứa nó nạp xong để mở trong trình soạn.
+    pending_files: Vec<PathBuf>,
+    /// Tab repo đang có tab khác kéo qua (vẽ vạch chỗ thả), theo khung trước.
+    tab_drop_hint: Option<usize>,
 }
 
 impl Workspace {
@@ -89,6 +96,8 @@ impl Workspace {
             boot_end: 0,
             loaded_tx,
             loaded_rx,
+            pending_files: Vec::new(),
+            tab_drop_hint: None,
         }
     }
 
@@ -100,10 +109,11 @@ impl Workspace {
             let rank = self.next_rank;
             self.next_rank += 1;
             if !self.background {
-                let result = Preload::load(&path, &self.settings.repo_state);
                 // Đang chờ chọn lại repo cũ thì các repo khác không tự chọn.
                 let select = self.restore_active.is_none();
-                self.install(ui, rank, path, result, select);
+                for (path, result) in Preload::load_folder(&path, &self.settings.repo_state) {
+                    self.install(ui, rank, path, result, select);
+                }
                 continue;
             }
             // Repo được chọn lúc tắt app nạp trước, để hiện ra sớm nhất.
@@ -124,7 +134,7 @@ impl Workspace {
             let (jobs, saved, tx, waker) = (jobs.clone(), saved.clone(), self.loaded_tx.clone(), ui.waker());
             std::thread::spawn(move || loop {
                 let Some((rank, path)) = jobs.lock().ok().and_then(|mut j| j.pop_front()) else { break };
-                let result = Preload::load(&path, &saved);
+                let result = Preload::load_folder(&path, &saved);
                 if tx.send((rank, path, result)).is_err() {
                     break;
                 }
@@ -139,11 +149,13 @@ impl Workspace {
 
     /// Nhận các repo đã nạp xong ở luồng nền.
     fn poll_loaded(&mut self, ui: &mut Ui<'_>) {
-        while let Ok((rank, path, result)) = self.loaded_rx.try_recv() {
+        while let Ok((rank, _, results)) = self.loaded_rx.try_recv() {
             self.loading.remove(&rank);
             // Mở lúc khởi động thì chỉ chọn repo đã chọn lúc tắt app; mở thêm sau đó thì chọn luôn.
             let select = rank >= self.boot_end;
-            self.install(ui, rank, path, result, select);
+            for (path, result) in results {
+                self.install(ui, rank, path, result, select);
+            }
         }
         if self.restore_active.is_some() && !self.restoring() {
             self.restore_active = None;
@@ -158,8 +170,9 @@ impl Workspace {
     fn install(&mut self, ui: &mut Ui<'_>, rank: usize, path: PathBuf, result: Result<Preload, String>, select: bool) {
         let pre = match result {
             Ok(pre) => pre,
-            Err(_) => {
-                self.errors.push(t!("workspace.no_repo_found", path = path.display()).to_string());
+            // Báo đúng lý do mở không được (bản GPUI `workspace.open_failed`).
+            Err(e) => {
+                self.errors.push(t!("workspace.open_failed", errors = format!("{}: {e}", path.display())));
                 return;
             }
         };
@@ -171,8 +184,9 @@ impl Workspace {
             }
             return;
         }
-        // Chèn theo thứ tự đã yêu cầu (các luồng nạp xong không theo thứ tự).
-        let i = self.tabs.iter().take_while(|t| self.rank.get(t.workdir()).is_some_and(|&r| r < rank)).count();
+        // Chèn theo thứ tự đã yêu cầu (các luồng nạp xong không theo thứ tự); các repo của cùng một thư mục
+        // đứng theo thứ tự tìm thấy.
+        let i = self.tabs.iter().take_while(|t| self.rank.get(t.workdir()).is_some_and(|&r| r <= rank)).count();
         self.rank.insert(tab.workdir().to_path_buf(), rank);
         self.tabs.insert(i, tab);
         if select || restore || self.tabs.len() == 1 {
@@ -182,6 +196,73 @@ impl Workspace {
         }
         if restore {
             self.restore_active = None;
+        }
+    }
+
+    /// Tab repo chứa `path` (repo sâu nhất nếu lồng nhau).
+    fn tab_for(&self, path: &Path) -> Option<usize> {
+        (self.tabs.iter().enumerate()).filter(|(_, t)| path.starts_with(t.workdir())).max_by_key(|(_, t)| t.workdir().as_os_str().len()).map(|(i, _)| i)
+    }
+
+    /// Kéo thả từ Finder / mở từ Dock (bản GPUI `workspace.rs:341`): thư mục mở thành tab repo, file mở trong
+    /// trình soạn của repo chứa nó (chưa mở thì mở repo đó trước; không thuộc repo nào thì mở ở repo đang chọn).
+    pub fn open_dropped(&mut self, ui: &mut Ui<'_>, paths: &[PathBuf]) {
+        self.errors.clear();
+        for path in paths {
+            let path = path.canonicalize().unwrap_or_else(|_| path.clone());
+            if path.is_dir() {
+                self.open(ui, path);
+                continue;
+            }
+            if self.tab_for(&path).is_none() {
+                let parent = path.parent().map(Path::to_path_buf).unwrap_or_default();
+                match branchpad_core::git::Repo::open(&parent) {
+                    Ok(repo) => self.open(ui, repo.workdir().to_path_buf()),
+                    // Chưa có tab nào để mở file vào: mở thư mục chứa nó như thư mục thường.
+                    Err(_) if self.tabs.is_empty() => self.open(ui, parent),
+                    Err(_) => {}
+                }
+            }
+            self.pending_files.push(path);
+        }
+        self.place_files();
+    }
+
+    /// Mở các file chờ trong tab repo chứa chúng; repo chưa nạp xong thì chờ.
+    fn place_files(&mut self) {
+        let waiting = !self.loading.is_empty();
+        for path in std::mem::take(&mut self.pending_files) {
+            let fallback = (!waiting && self.active < self.tabs.len()).then_some(self.active);
+            match self.tab_for(&path).or(fallback) {
+                Some(i) => {
+                    self.active = i;
+                    self.tabs[i].open_in_editor(&path);
+                }
+                None if waiting => self.pending_files.push(path),
+                None => {}
+            }
+        }
+    }
+
+    /// Kéo tab repo `from` thả vào chỗ tab `to` (bản GPUI `move_tab`); repo đang chọn vẫn là repo cũ.
+    fn move_tab(&mut self, from: usize, to: usize) {
+        if from == to || from >= self.tabs.len() || to >= self.tabs.len() {
+            return;
+        }
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.active = if self.active == from {
+            to
+        } else if from < self.active && to >= self.active {
+            self.active - 1
+        } else if from > self.active && to <= self.active {
+            self.active + 1
+        } else {
+            self.active
+        };
+        // Thứ tự mới là thứ tự nạp lại lần sau.
+        for (r, t) in self.tabs.iter().enumerate() {
+            self.rank.insert(t.workdir().to_path_buf(), r);
         }
     }
 
@@ -326,6 +407,9 @@ impl Workspace {
         let inset = ui.title_bar_insets().left.max(78.0);
         let mut select = None;
         let mut close = None;
+        let mut moved = None;
+        let mut drop_hint = None;
+        let hint = self.tab_drop_hint;
         // Repo có AI đang chạy: vòng xoay ở chỗ chấm báo, cần vẽ lại liên tục cho nó quay.
         let spin = branchpad_chat::icons::spin_angle();
         if self.tabs.iter().any(|t| t.ai_running()) {
@@ -361,6 +445,10 @@ impl Workspace {
                                 pt.rect(Rect::new(0.0, 0.0, w, 2.0), p.primary);
                             }
                             pt.rect(Rect::new(w - 1.0, 0.0, 1.0, h), p.border);
+                            // Đang kéo một tab khác qua đây: vạch chỗ thả ở mép trái.
+                            if hint == Some(i) {
+                                pt.rect(Rect::new(0.0, 0.0, 2.0, h), p.primary);
+                            }
                             let fg = if active { p.fg } else { p.muted };
                             icon_v(pt, icon, 12.0, h, 14.0, if active { p.primary } else { p.muted });
                             let label = fit(pt, f, &name, w - 74.0);
@@ -381,6 +469,15 @@ impl Workspace {
                     if active && reveal {
                         ui.scroll_into_view(&r);
                     }
+                    // Kéo tab sang chỗ tab khác để đổi thứ tự (bản GPUI `workspace.rs:393`).
+                    ui.drag_source(&r, || TabDrag(i));
+                    let mut target = ui.drop_target::<TabDrag>(&r);
+                    if target.payload().is_some_and(|d| d.0 != i) {
+                        drop_hint = Some(i);
+                    }
+                    if let Some(TabDrag(from)) = target.drop() {
+                        moved = Some((from, i));
+                    }
                     let x = ui.input().pointer.map_or(-1.0, |(px, _)| px - r.rect().x);
                     if r.clicked() {
                         if x > r.rect().w - 32.0 {
@@ -400,6 +497,13 @@ impl Workspace {
         });
         if reveal && !self.tabs.is_empty() {
             self.revealed_tab = Some((self.active, self.tabs.len()));
+        }
+        if drop_hint != self.tab_drop_hint {
+            self.tab_drop_hint = drop_hint;
+            ui.request_repaint();
+        }
+        if let Some((from, to)) = moved {
+            self.move_tab(from, to);
         }
         // Tên vừa đo khác ước lượng: vẽ lại để tab vừa khít chữ.
         if !measured.is_empty() {
@@ -470,11 +574,21 @@ impl Workspace {
                 ui.icon(IconName::GitBranch).size(32).text_color(p.on_primary);
             });
             ui.text("Branchpad").text_size(24).font_bold();
-            ui.text(t!("workspace.empty.hint")).muted();
-            ui.button(t!("workspace.open_folder.label")).icon(IconName::FolderOpen).primary().action(Command::OpenFolder);
-            ui.row().gap(8).items_center().children(|ui| {
-                ui.kbd("⌘O");
-                ui.text(t!("workspace.open_folder.label")).muted().text_size(XS);
+            ui.column().w(520).items_center().children(|ui| {
+                ui.text(t!("workspace.empty.hint")).muted().text_align(cpui::Align::Center);
+            });
+            ui.row().gap(12).items_center().children(|ui| {
+                ui.button(t!("workspace.open_folder.label")).icon(IconName::FolderOpen).primary().action(Command::OpenFolder);
+                ui.button(t!("settings.title")).icon(IconName::Settings).ghost().action(Command::OpenSettings);
+            });
+            // Gợi ý phím tắt (bản GPUI `workspace.rs:1100`).
+            ui.row().p(12).gap(16).items_center().rounded_lg().bg(p.card).border(1, p.border).children(|ui| {
+                for (key, label) in [("⌘O", t!("actions.file.open_folder")), ("⌘P", t!("actions.file.quick_open")), ("⌘,", t!("actions.app.settings"))] {
+                    ui.row().gap(6).items_center().children(|ui| {
+                        ui.kbd(key);
+                        ui.text(label).muted().text_size(XS);
+                    });
+                }
             });
         });
     }
@@ -500,6 +614,9 @@ impl App for Workspace {
             self.boot_end = self.next_rank;
         }
         self.poll_loaded(ui);
+        if !self.pending_files.is_empty() {
+            self.place_files();
+        }
         // Mở đồng bộ (test / snapshot) mà repo cần chọn đã có: chọn nó.
         if let Some(i) = self.restore_active.as_ref().and_then(|a| self.tabs.iter().position(|t| t.workdir() == a)) {
             self.active = i;
@@ -545,6 +662,17 @@ impl App for Workspace {
             self.settings.agent_panel_width = w;
             for t in &mut self.tabs {
                 t.agent_w = w;
+            }
+        }
+        // File / thư mục kéo từ Finder thả vào cửa sổ. Thả lên panel AI thì panel nhận (đính kèm ảnh).
+        let dropped = ui.dropped_files().to_vec();
+        if !dropped.is_empty() {
+            let on_chat = self.tabs.get(self.active).is_some_and(|t| {
+                let r = t.chat.panel_rect;
+                t.show_agent_flag() && ui.input().pointer.is_none_or(|(x, y)| x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h)
+            });
+            if !on_chat {
+                self.open_dropped(ui, &dropped);
             }
         }
         for (i, tab) in self.tabs.iter_mut().enumerate() {
@@ -789,6 +917,91 @@ mod tests {
             branchpad_chat::snapshot::render_with(&mut app, 1200.0, 760.0, Theme::dark(), std::path::Path::new(&format!("{out}-{name}.png")), |_| false).unwrap();
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Mở thư mục chứa nhiều repo: mỗi repo một tab (bản GPUI `resolve_folder`); thả file từ Finder: mở trong
+    /// repo chứa nó; mở đường dẫn không có: báo đúng lý do.
+    #[test]
+    fn folder_of_repos_and_dropped_files() {
+        let base = std::env::temp_dir().join(format!("bp-multi-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for r in ["one", "nested/two"] {
+            let d = base.join(r);
+            std::fs::create_dir_all(&d).unwrap();
+            std::process::Command::new("git").arg("-C").arg(&d).args(["init", "-q"]).output().unwrap();
+        }
+        std::fs::write(base.join("nested/two/x.txt"), "x\n").unwrap();
+        let base = base.canonicalize().unwrap();
+        let mut app = Workspace::new(Settings::default(), vec![base.clone()]);
+        let mut target = Offscreen::new(1200.0, 760.0, 1.0).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        ctx.frame(&mut target, &mut app);
+        let mut names: Vec<String> = app.tabs.iter().map(|t| t.name().to_string()).collect();
+        names.sort();
+        assert_eq!(names, ["one", "two"], "mỗi repo bên trong một tab");
+        assert!(app.tabs.iter().all(|t| t.repo.is_git()));
+        // Thả file của repo "two" khi đang chọn "one": chọn "two" và mở file.
+        app.active = app.tabs.iter().position(|t| t.name() == "one").unwrap();
+        ctx.input.dropped = vec![base.join("nested/two/x.txt")];
+        ctx.frame(&mut target, &mut app);
+        ctx.frame(&mut target, &mut app);
+        assert_eq!(app.tabs[app.active].name(), "two");
+        assert_eq!(app.tabs[app.active].editor.active_path(), Some(base.join("nested/two/x.txt").as_path()));
+        // Đường dẫn không có: lỗi nói rõ lý do, không phải "No git repository found".
+        let mut bad = Workspace::new(Settings::default(), vec![base.join("missing")]);
+        ctx.frame(&mut target, &mut bad);
+        assert_eq!(bad.errors.len(), 1);
+        assert!(bad.errors[0].contains("missing") && !bad.errors[0].contains("No git repository"), "{:?}", bad.errors);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Kéo tab repo đầu sang chỗ tab thứ ba: đổi thứ tự, repo đang chọn vẫn là repo cũ.
+    #[test]
+    fn drag_repo_tab_to_reorder() {
+        let base = std::env::temp_dir().join(format!("bp-reorder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dirs: Vec<PathBuf> = ["a", "b", "c"].iter().map(|n| base.join(n)).collect();
+        for d in &dirs {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let mut app = Workspace::new(Settings::default(), dirs);
+        let mut target = Offscreen::new(1200.0, 400.0, 1.0).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        for _ in 0..3 {
+            ctx.frame(&mut target, &mut app);
+        }
+        app.active = 1;
+        ctx.frame(&mut target, &mut app);
+        let names = |app: &Workspace| app.tabs.iter().map(|t| t.name().to_string()).collect::<Vec<_>>();
+        assert_eq!(names(&app), ["a", "b", "c"]);
+        // Tab rộng ~ chữ + 74; tab đầu bắt đầu sau chỗ nút cửa sổ (78).
+        let mut at = |ctx: &mut Context, app: &mut Workspace, x: f32, press: bool, release: bool| {
+            ctx.input.pointer = Some((x, 19.0));
+            ctx.input.pressed = press;
+            ctx.input.down = !release;
+            ctx.input.released = release;
+            ctx.frame(&mut target, app);
+            ctx.input.pressed = false;
+            ctx.input.released = false;
+        };
+        at(&mut ctx, &mut app, 100.0, true, false);
+        for x in [110.0, 140.0, 200.0, 240.0, 262.0] {
+            at(&mut ctx, &mut app, x, false, false);
+        }
+        at(&mut ctx, &mut app, 262.0, false, true);
+        ctx.input.down = false;
+        ctx.frame(&mut target, &mut app);
+        assert_eq!(names(&app), ["b", "c", "a"]);
+        assert_eq!(app.tabs[app.active].name(), "b", "repo đang chọn giữ nguyên");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Màn chào khi chưa mở repo: nút Cài đặt và gợi ý phím tắt. Ảnh: `BP_WELCOME_SNAP=/tmp/w.png`.
+    #[test]
+    fn welcome_screen() {
+        let Ok(out) = std::env::var("BP_WELCOME_SNAP") else { return };
+        let mut app = Workspace::new(Settings::default(), Vec::new());
+        branchpad_chat::snapshot::render_with(&mut app, 1200.0, 760.0, Theme::dark(), std::path::Path::new(&out), |_| false).unwrap();
     }
 
     /// Ảnh popup mở file nhanh (Cmd+P) để soát giao diện: `BP_QUICK_SNAP=/tmp/q.png cargo test -p branchpad quick_open_snapshot`.

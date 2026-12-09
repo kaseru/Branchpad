@@ -541,6 +541,24 @@ impl ChatApp {
                     }
                 });
             }
+            // File đính kèm chờ gửi: chip icon + tên, rê chuột hiện đường dẫn, nút ✕ bỏ.
+            let mut unfile = None;
+            if !self.files.is_empty() {
+                let repo = self.repo.clone();
+                ui.flow().w_fill().gap(6).children(|ui| {
+                    for (k, f) in self.files.iter().enumerate() {
+                        let rel = session::mention(&repo, f);
+                        ui.key(("file-chip", k), |ui| {
+                            if file_chip(ui, f.is_dir(), &chip_name(rel.trim_start_matches('@').trim_matches('"')), &rel[1..], true, &c) {
+                                unfile = Some(k);
+                            }
+                        });
+                    }
+                });
+            }
+            if let Some(k) = unfile {
+                self.files.remove(k);
+            }
             // Ảnh đính kèm chờ gửi: ô ảnh thu nhỏ 72×56 có nút ✕ ở góc (như bản GPUI). Ảnh không giải
             // mã được (gif, heic…) thì hiện thẻ tên file.
             let mut remove = None;
@@ -676,7 +694,7 @@ impl ChatApp {
                     // thiếu CLI thì khoá.
                     let paused = !running && !self.sessions[i].queued.is_empty();
                     let missing = self.detect.is_some() || self.binary(kind).is_none();
-                    let empty = (self.input.trim().is_empty() && self.images.is_empty() && self.quotes.is_empty() && !paused) || missing;
+                    let empty = (self.input.trim().is_empty() && self.images.is_empty() && self.quotes.is_empty() && self.files.is_empty() && !paused) || missing;
                     let buttons = |ui: &mut Ui<'_>, send: &mut bool, stop: &mut bool| {
                         ui.text(&hint).text_size(XS).muted().truncate().text_align(cpui::Align::End).w_fill();
                         if running {
@@ -757,9 +775,12 @@ impl ChatApp {
         }
         if send {
             let i = self.active;
-            if !self.input.trim().is_empty() || !self.images.is_empty() || !self.quotes.is_empty() {
+            if !self.input.trim().is_empty() || !self.images.is_empty() || !self.quotes.is_empty() || !self.files.is_empty() {
                 let mut text = std::mem::take(&mut self.input).trim().to_string();
                 let images = std::mem::take(&mut self.images);
+                // Chip file thành dòng `@đường/dẫn` đầu tin (đọc lại bằng `split_mentions`).
+                let mentions: Vec<String> = std::mem::take(&mut self.files).iter().map(|f| session::mention(&self.repo, f)).collect();
+                text = session::join_mentions(&mentions, &text);
                 self.image_error = None;
                 // Đoạn trích dẫn ghép vào đầu tin dạng khối `>` (đọc lại bằng `split_quotes`).
                 if !self.quotes.is_empty() {
@@ -839,6 +860,38 @@ impl ChatApp {
     }
 }
 
+/// Tên hiện trên chip file: phần cuối đường dẫn (thư mục giữ `/`).
+fn chip_name(rel: &str) -> String {
+    let dir = rel.ends_with('/');
+    let name = rel.trim_end_matches('/').rsplit('/').next().unwrap_or(rel);
+    if dir { format!("{name}/") } else { name.to_string() }
+}
+
+/// Chip file: icon file / thư mục, tên, rê chuột hiện đường dẫn đầy đủ. `removable`: có nút ✕, trả về `true` khi
+/// bấm ✕; không thì trả về `true` khi bấm chip.
+fn file_chip(ui: &mut Ui<'_>, dir: bool, name: &str, tip: &str, removable: bool, c: &Chrome) -> bool {
+    let mut hit = false;
+    let pr = if removable { 2 } else { 8 };
+    let (_, r) = ui.row().gap(4).pl(8).pr(pr).h(24).items_center().rounded_md().border(1, c.primary.alpha(0.35)).bg(c.primary.alpha(0.1)).children_with_response(|ui| {
+        ui.icon(if dir { IconName::Folder } else { IconName::File }).size(13).text_color(c.primary);
+        // Tên dài: giữ đầu và đuôi (thấy được phần mở rộng).
+        let n: Vec<char> = name.chars().collect();
+        let shown = if n.len() > 32 { format!("{}…{}", n[..20].iter().collect::<String>(), n[n.len() - 11..].iter().collect::<String>()) } else { name.to_string() };
+        ui.text(shown).text_size(XS).text_color(c.fg);
+        if removable && ui.button("").icon(IconName::Close).small().ghost().tooltip(t!("agent.images.remove")).clicked() {
+            hit = true;
+        }
+    });
+    ui.tooltip(&r, tip);
+    if !removable {
+        if r.hovered() {
+            ui.set_cursor(cpui::CursorIcon::Pointer);
+        }
+        hit = r.clicked();
+    }
+    hit
+}
+
 /// Một dòng của khung chat: tin nhắn, nhóm bước làm việc, thẻ.
 #[allow(clippy::too_many_arguments)]
 pub fn row(ui: &mut Ui<'_>, s: &Session, start: usize, end: usize, running: bool, width: f32, c: &Chrome, acts: &mut Vec<Act>, thumbs: &mut crate::thumb::Thumbs) {
@@ -852,6 +905,7 @@ pub fn row(ui: &mut Ui<'_>, s: &Session, start: usize, end: usize, running: bool
         Item::User(text) => {
             let (text, images) = crate::session::split_images(text);
             let (quotes, text) = crate::session::split_quotes(&text);
+            let (files, text) = crate::session::split_mentions(&text);
             ui.row().w_fill().justify_end().children(|ui| {
                 // Có trích dẫn: bong bóng rộng hết cỡ cho thẻ trích dẫn khỏi bị bóp theo dòng chữ ngắn.
                 let max = (width * 0.85).max(120.0);
@@ -859,6 +913,18 @@ pub fn row(ui: &mut Ui<'_>, s: &Session, start: usize, end: usize, running: bool
                 bubble.px(14).py(10).gap(6).rounded(12).bg(c.primary.alpha(0.12)).border(1, c.primary.alpha(0.25)).children(|ui| {
                     for (h, body) in &quotes {
                         quote_card(ui, h.as_deref(), body, c);
+                    }
+                    // File đã gửi kèm: chip như trên ô soạn, bấm mở file trong trình soạn.
+                    if !files.is_empty() {
+                        ui.flow().gap(6).children(|ui| {
+                            for (k, rel) in files.iter().enumerate() {
+                                let dir = rel.ends_with('/');
+                                let clicked = ui.key(("sent-file", start, k), |ui| file_chip(ui, dir, &chip_name(rel), rel, false, c));
+                                if clicked && !dir {
+                                    acts.push(Act::Link(rel.clone()));
+                                }
+                            }
+                        });
                     }
                     if !text.trim().is_empty() {
                         // Tin của người dùng cũng là markdown (bản GPUI), bôi đen & copy được.

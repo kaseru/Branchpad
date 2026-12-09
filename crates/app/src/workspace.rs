@@ -1282,7 +1282,7 @@ mod tests {
     }
 
     /// Cây file: bấm file rồi F2 mở hộp đổi tên (bấm sang trình soạn thì F2 thôi đổi tên); kéo file thả vào trình
-    /// soạn thì mở hẳn, thả vào panel AI thì chèn `@đường/dẫn` vào ô soạn.
+    /// soạn thì mở hẳn, thả vào panel AI thì thành chip trên ô soạn.
     #[test]
     fn file_tree_f2_rename_and_drag_out() {
         let dir = std::env::temp_dir().join(format!("bp-treedrag-{}", std::process::id()));
@@ -1360,14 +1360,14 @@ mod tests {
         let b = ed.tabs.iter().find(|t| t.path == dir.join("b.txt")).expect("b.txt opened by drop");
         assert!(!b.transient, "dropped file is pinned");
         assert_eq!(ed.active_path(), Some(dir.join("b.txt").as_path()));
-        // Kéo a.txt rồi thư mục sub thả vào panel AI: chèn `@a.txt @sub/` vào ô soạn.
+        // Kéo a.txt rồi thư mục sub thả vào panel AI: hai chip trên ô soạn.
         let pr = app.tabs[0].chat.panel_rect;
         assert!(pr.w > 0.0, "AI panel laid out");
         let chat = (pr.x + pr.w / 2.0, pr.y + pr.h / 2.0);
         let (a, sub) = (row_at(&app, "a.txt"), row_at(&app, "sub"));
         drag(&mut ctx, &mut app, &mut frames, a, chat);
         drag(&mut ctx, &mut app, &mut frames, sub, chat);
-        assert_eq!(app.tabs[0].chat.input, "@a.txt @sub/ ");
+        assert_eq!(app.tabs[0].chat.files, vec![dir.join("a.txt"), dir.join("sub")], "dropped files become chips");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

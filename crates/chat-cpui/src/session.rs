@@ -294,6 +294,51 @@ pub fn is_image_file(path: &Path) -> bool {
         })
 }
 
+/// `@đường/dẫn` cho file đính kèm dạng chip: tương đối so với repo nếu nằm trong repo, thư mục có `/` ở cuối, đường
+/// dẫn có khoảng trắng thì đặt trong ngoặc kép.
+pub fn mention(repo: &Path, path: &Path) -> String {
+    let mut s = path.strip_prefix(repo).unwrap_or(path).to_string_lossy().replace('\\', "/");
+    if path.is_dir() && !s.ends_with('/') {
+        s.push('/');
+    }
+    if s.contains(char::is_whitespace) { format!("@\"{s}\"") } else { format!("@{s}") }
+}
+
+/// Ghép các `@đường/dẫn` (chip file) thành dòng đầu tin nhắn, chữ gõ ở sau.
+pub fn join_mentions(mentions: &[String], text: &str) -> String {
+    if mentions.is_empty() {
+        return text.to_string();
+    }
+    let head = mentions.join(" ");
+    if text.trim().is_empty() { head } else { format!("{head}\n\n{text}") }
+}
+
+/// Tách các `@đường/dẫn` đứng đầu tin nhắn (dòng đầu chỉ gồm các mục `@…`): (đường dẫn bỏ `@` và ngoặc, phần còn lại).
+pub fn split_mentions(text: &str) -> (Vec<String>, String) {
+    let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
+    let mut out = Vec::new();
+    let mut s = first.trim();
+    while !s.is_empty() {
+        let Some(t) = s.strip_prefix('@') else { return (Vec::new(), text.to_string()) };
+        let (item, tail) = match t.strip_prefix('"') {
+            Some(q) => match q.split_once('"') {
+                Some((item, tail)) => (item, tail),
+                None => return (Vec::new(), text.to_string()),
+            },
+            None => t.split_once(char::is_whitespace).unwrap_or((t, "")),
+        };
+        if item.is_empty() {
+            return (Vec::new(), text.to_string());
+        }
+        out.push(item.to_string());
+        s = tail.trim_start();
+    }
+    if out.is_empty() {
+        return (Vec::new(), text.to_string());
+    }
+    (out, rest.trim_start_matches('\n').to_string())
+}
+
 /// Thêm khối ảnh đính kèm vào cuối tin nhắn: `[Attached images…]` + mỗi ảnh một dòng `- /đường/dẫn`.
 pub fn join_images(text: &str, images: &[PathBuf]) -> String {
     let list: Vec<String> = images.iter().map(|p| format!("- {}", p.display())).collect();
@@ -605,5 +650,17 @@ mod tests {
         assert_eq!(rest, "reply");
         assert_eq!(short("abcdef", 3), "abc…");
         assert_eq!(short("abc", 3), "abc");
+    }
+
+    /// Chip file thành dòng `@…` đầu tin và tách lại được; dòng đầu có chữ thường thì không phải chip.
+    #[test]
+    fn mentions_round_trip() {
+        let m = vec!["@Cargo.toml".to_string(), "@\"a b/c.rs\"".to_string(), "@src/".to_string()];
+        let joined = join_mentions(&m, "xem giúp");
+        assert_eq!(joined, "@Cargo.toml @\"a b/c.rs\" @src/\n\nxem giúp");
+        assert_eq!(split_mentions(&joined), (vec!["Cargo.toml".into(), "a b/c.rs".into(), "src/".into()], "xem giúp".into()));
+        assert_eq!(split_mentions("@Cargo.toml"), (vec!["Cargo.toml".into()], String::new()));
+        assert_eq!(split_mentions("@bot sửa giúp"), (Vec::new(), "@bot sửa giúp".into()));
+        assert_eq!(split_mentions("chào @a").0.len(), 0);
     }
 }

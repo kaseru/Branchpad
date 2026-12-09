@@ -110,6 +110,8 @@ pub struct ChatApp {
     input_w: f32,
     /// Đoạn trích dẫn chờ gửi kèm tin nhắn kế tiếp (chuột phải lên câu trả lời của AI), hiện thành thẻ trên ô soạn.
     pub quotes: Vec<String>,
+    /// File / thư mục đính kèm (kéo vào panel), hiện thành chip trên ô soạn; gửi đi thành dòng `@đường/dẫn` đầu tin.
+    pub files: Vec<PathBuf>,
     /// Đưa con trỏ vào ô soạn ở khung tới (trích dẫn, bấm gợi ý, phiên mới, mở panel).
     pub focus_composer: bool,
     /// Ảnh thu nhỏ của các ảnh đính kèm (giải mã một lần).
@@ -122,16 +124,6 @@ pub struct ChatApp {
     drop_hover: bool,
     bg_tx: Sender<Bg>,
     bg_rx: Receiver<Bg>,
-}
-
-/// `@đường/dẫn` cho file thả vào ô soạn: tương đối so với repo nếu nằm trong repo, thư mục có `/` ở cuối, đường
-/// dẫn có khoảng trắng thì đặt trong ngoặc kép.
-fn mention(repo: &Path, path: &Path) -> String {
-    let mut s = path.strip_prefix(repo).unwrap_or(path).to_string_lossy().replace('\\', "/");
-    if path.is_dir() && !s.ends_with('/') {
-        s.push('/');
-    }
-    if s.contains(char::is_whitespace) { format!("@\"{s}\"") } else { format!("@{s}") }
 }
 
 /// CLI cho phiên mới: theo Cài đặt, "Auto" thì CLI đầu tiên có trên máy, không có thì Claude.
@@ -193,6 +185,7 @@ impl ChatApp {
             image_error: None,
             thumbs: thumb::Thumbs::default(),
             quotes: Vec::new(),
+            files: Vec::new(),
             input_rows,
             input_resize: None,
             input_w: 0.0,
@@ -539,20 +532,17 @@ impl ChatApp {
         }
     }
 
-    /// File / thư mục kéo từ cây file thả vào panel: ảnh đính kèm như ảnh, còn lại chèn `@đường/dẫn` (tương đối so
-    /// với repo nếu nằm trong repo) vào cuối ô soạn rồi đưa con trỏ vào ô soạn.
+    /// File / thư mục thả vào panel (từ cây file hoặc trình quản lý file): ảnh đính kèm như ảnh, còn lại thành chip
+    /// trên ô soạn, rồi đưa con trỏ vào ô soạn.
     pub fn drop_paths(&mut self, paths: Vec<PathBuf>) {
         let (images, others): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| session::is_image_file(p));
         if !images.is_empty() {
             self.attach(images);
         }
-        if !others.is_empty() {
-            let mentions: Vec<String> = others.iter().map(|p| mention(&self.repo, p)).collect();
-            if !self.input.is_empty() && !self.input.ends_with(char::is_whitespace) {
-                self.input.push(' ');
+        for p in others {
+            if !self.files.contains(&p) {
+                self.files.push(p);
             }
-            self.input.push_str(&mentions.join(" "));
-            self.input.push(' ');
         }
         self.show_history = false;
         self.focus_composer = true;
@@ -934,13 +924,13 @@ mod tests {
         ctx.frame(&mut target, &mut app);
         ctx.frame(&mut target, &mut app);
         ctx.input.pointer = Some((200.0, 400.0));
-        ctx.input.dropped = vec![png.clone(), txt];
+        ctx.input.dropped = vec![png.clone(), txt.clone()];
         ctx.frame(&mut target, &mut app);
         ctx.input.dropped.clear();
         ctx.frame(&mut target, &mut app);
         assert_eq!(app.0.images, vec![png.clone()]);
         assert!(app.0.image_error.is_none(), "non-image is not an error");
-        assert_eq!(app.0.input, "@note.txt ", "non-image becomes a mention");
+        assert_eq!(app.0.files, vec![txt.clone()], "non-image becomes a file chip");
         let joined = session::join_images("xem", &app.0.images);
         assert_eq!(session::split_images(&joined).1, vec![png]);
         let _ = std::fs::remove_dir_all(&dir);
@@ -956,6 +946,12 @@ mod tests {
         let gif = dir.join("anim.gif");
         std::fs::write(&gif, b"GIF89a").unwrap();
         app.attach(vec![icon.clone(), gif.clone()]);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("Cargo.toml"), "").unwrap();
+        app.drop_paths(vec![dir.join("Cargo.toml"), dir.join("src")]);
+        assert_eq!(app.files.len(), 2, "file chips");
+        // Tin đã gửi kèm chip file.
+        app.sessions[0].items.push(Item::User(session::join_mentions(&["@Cargo.toml".into(), "@src/".into()], "xem giúp hai file này")));
         assert!(app.thumbs.get(&icon).is_some(), "png decoded");
         assert!(app.thumbs.get(&gif).is_none(), "gif falls back to a name chip");
         let out = std::env::var("BP_THUMB_SNAP").map(PathBuf::from).unwrap_or_else(|_| dir.join("t.png"));

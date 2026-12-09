@@ -991,9 +991,10 @@ mod tests {
         ctx.frame(&mut target, &mut app);
         let names = |app: &Workspace| app.tabs.iter().map(|t| t.name().to_string()).collect::<Vec<_>>();
         assert_eq!(names(&app), ["a", "b", "c"]);
-        // Tab rộng ~ chữ + 74; tab đầu bắt đầu sau chỗ nút cửa sổ (78).
+        // Tab rộng ~ chữ + 74; tab đầu bắt đầu sau chỗ nút cửa sổ (78 trên macOS, lề 12 nơi khác).
+        let off = if cfg!(target_os = "macos") { 0.0 } else { 12.0 - 78.0 };
         let mut at = |ctx: &mut Context, app: &mut Workspace, x: f32, press: bool, release: bool| {
-            ctx.input.pointer = Some((x, 19.0));
+            ctx.input.pointer = Some((x + off, 19.0));
             ctx.input.pressed = press;
             ctx.input.down = !release;
             ctx.input.released = release;

@@ -33,6 +33,8 @@ pub(super) enum Event {
     Reopen,
     /// [Branchpad] Mục thanh menu được chọn bằng chuột: bấm phím tắt của nó trong cửa sổ đang dùng.
     Menu(crate::input::Shortcut),
+    /// [Branchpad] Kéo file vào cửa sổ ở nơi winit không báo (Wayland).
+    Drop(winit::window::WindowId, platform::DropEvent),
 }
 
 impl From<accesskit_winit::Event> for Event {
@@ -219,6 +221,10 @@ impl<A: App> Runner<A> {
         let proxy = self.shared.proxy.clone();
         platform::watch_desktop_text(&window, move || {
             let _ = proxy.send_event(Event::Settings);
+        });
+        let (proxy, id) = (self.shared.proxy.clone(), window.id());
+        platform::watch_drops(&window, move |drop| {
+            let _ = proxy.send_event(Event::Drop(id, drop));
         });
         // Windows share the fonts, which the first window gives the settings before drawing.
         (renderer.font_system()).set_desktop_settings(platform::desktop_text(&window));
@@ -408,6 +414,11 @@ impl<A: App> ApplicationHandler<Event> for Runner<A> {
                 }
             }
             Event::Quit => self.quit_requested(event_loop),
+            Event::Drop(id, drop) => {
+                if let Some(index) = self.find(id) {
+                    self.views[index].drop_event(drop);
+                }
+            }
             Event::Menu(shortcut) => {
                 let focused = self.views.iter().position(|v| v.ctx.window_focused).unwrap_or(0);
                 if let Some(view) = self.views.get_mut(focused) {

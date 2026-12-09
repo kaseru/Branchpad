@@ -1099,6 +1099,27 @@ impl View {
         }
     }
 
+    /// [Branchpad] File kéo vào cửa sổ, ở nơi winit không báo (Wayland): như `HoveredFile` / `DroppedFile`,
+    /// kèm vị trí con trỏ (lúc kéo, con trỏ không báo vị trí cho cửa sổ).
+    pub(super) fn drop_event(&mut self, drop: platform::DropEvent) {
+        let s = self.window().map_or(1.0, |w| (w.scale_factor() / self.input_scale()) as f32);
+        let zoom = |(x, y): (f32, f32)| (x * s, y * s);
+        match drop {
+            platform::DropEvent::Hover(p) => {
+                self.ctx.input.file_hover = true;
+                self.ctx.input.pointer = Some(zoom(p));
+            }
+            platform::DropEvent::Cancel => self.ctx.input.file_hover = false,
+            platform::DropEvent::Dropped(paths, p) => {
+                self.ctx.input.file_hover = false;
+                self.ctx.input.pointer = Some(zoom(p));
+                self.ctx.input.dropped.extend(paths);
+                self.touched = true;
+            }
+        }
+        self.redraw();
+    }
+
     /// [Branchpad] Như bấm `shortcut` (mục thanh menu chọn bằng chuột).
     pub(super) fn press(&mut self, shortcut: Shortcut) {
         let input = &mut self.ctx.input;

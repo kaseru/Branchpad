@@ -6,6 +6,7 @@
 //! images, large ones in parts. Our text is sent whole, so text over the X11 request limit is not
 //! served.
 
+pub(crate) mod dnd;
 mod dbus;
 mod file_dialog;
 pub(crate) mod portal;

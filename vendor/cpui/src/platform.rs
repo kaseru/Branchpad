@@ -281,6 +281,27 @@ pub(crate) fn desktop_text(window: &Window) -> DesktopTextSettings {
     }
 }
 
+/// [Branchpad] Kéo file từ app khác vào cửa sổ, ở nơi winit không báo (Wayland). Toạ độ là pixel logic
+/// của bề mặt (chưa tính zoom).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum DropEvent {
+    Hover((f32, f32)),
+    Cancel,
+    Dropped(Vec<PathBuf>, (f32, f32)),
+}
+
+/// [Branchpad] Nhận file thả vào `window` ở nơi winit không có (Wayland); `sink` nhận ở luồng nền.
+#[cfg_attr(
+    not(all(unix, not(any(target_vendor = "apple", target_os = "android")))),
+    allow(unused_variables)
+)]
+pub(crate) fn watch_drops(window: &Window, sink: impl Fn(DropEvent) + Send + 'static) {
+    #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
+    if linux::is_wayland(window) {
+        linux::dnd::watch(window, sink);
+    }
+}
+
 /// Follows the X11 text settings once an X11 `window` exists; the portal's come with the
 /// appearance. Connecting to X from Wayland could start `XWayland` for nothing.
 #[cfg_attr(

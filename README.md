@@ -30,6 +30,20 @@ Mở từ dòng lệnh: `ln -s /Applications/Branchpad.app/Contents/MacOS/branch
 Git: app dùng `git` của Homebrew nếu có, không thì `/usr/bin/git`; ép đường dẫn khác bằng `BRANCHPAD_GIT`.
 SSH chạy với `BatchMode=yes` (trừ khi bạn tự đặt `core.sshCommand`/`GIT_SSH_COMMAND`), nên dùng key trong ssh-agent/keychain và không bao giờ hỏi mật khẩu.
 
+## Build và chạy (Ubuntu)
+
+Cần Rust stable và vài gói hệ thống (Ubuntu 24.04, chạy được cả Wayland lẫn X11):
+
+```sh
+sudo apt install build-essential pkg-config libwayland-dev libxkbcommon-dev git
+cargo run -p branchpad -- .                      # chạy thử, mở repo hiện tại
+scripts/release-linux.sh                         # build release, đóng gói target/release/bundle/branchpad-linux-<arch>.tar.gz
+scripts/release-linux.sh --install               # đóng gói rồi cài vào ~/.local (lệnh `branchpad`, mục trong danh sách ứng dụng)
+```
+
+Trên Linux phím Cmd ở bảng dưới là Ctrl. Log panic: `~/.local/state/branchpad/panic.log`.
+Chép / dán đi qua XWayland (Ubuntu có sẵn).
+
 ## Phím tắt
 
 | Phím | Việc |

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Branchpad
+Comment=Git client and code editor
+Exec=branchpad %F
+Icon=branchpad
+Terminal=false
+Categories=Development;RevisionControl;TextEditor;
+MimeType=inode/directory;text/plain;
+StartupWMClass=branchpad

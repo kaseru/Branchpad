@@ -94,3 +94,10 @@ jobs:
         with:
           name: branchpad-linux-snapshot
           path: dist/*.png
+      - name: Package Linux
+        run: scripts/release-linux.sh
+      - name: Upload Linux
+        uses: actions/upload-artifact@v4
+        with:
+          name: branchpad-linux-x86_64
+          path: target/release/bundle/branchpad-linux-*.tar.gz

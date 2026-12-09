@@ -243,12 +243,21 @@ fn detach_from_terminal(args: &[std::ffi::OsString]) -> bool {
 }
 
 /// Bản release `panic = "abort"` và đã strip: báo cáo crash của macOS chỉ còn địa chỉ trần. Ghi nội dung panic
-/// (thông báo + file:dòng) vào `~/Library/Logs/Branchpad/panic.log` để biết app sập ở đâu.
+/// (thông báo + file:dòng) vào `~/Library/Logs/Branchpad/panic.log` để biết app sập ở đâu. Linux ghi vào
+/// `$XDG_STATE_HOME/branchpad/panic.log` (mặc định `~/.local/state/branchpad`).
+fn panic_log_dir() -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        return std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Logs/Branchpad"));
+    }
+    let state = std::env::var_os("XDG_STATE_HOME").filter(|s| !s.is_empty()).map(PathBuf::from);
+    state.or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state"))).map(|d| d.join("branchpad"))
+}
+
+/// Ghi nội dung panic vào `panic_log_dir()/panic.log`.
 fn log_panics() {
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        if let Some(home) = std::env::var_os("HOME") {
-            let dir = PathBuf::from(home).join("Library/Logs/Branchpad");
+        if let Some(dir) = panic_log_dir() {
             let _ = std::fs::create_dir_all(&dir);
             if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("panic.log")) {
                 use std::io::Write;

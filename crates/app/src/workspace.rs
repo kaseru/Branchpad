@@ -411,9 +411,11 @@ impl Workspace {
     }
 
     /// Thanh tab repo (bản GPUI `workspace.rs:819`): cao 38, chừa chỗ nút cửa sổ macOS, phần trống kéo cửa sổ.
+    /// Linux dùng thanh tiêu đề của hệ thống (không có nút cửa sổ đè lên nội dung) nên chỉ chừa lề như mép phải.
     fn tab_bar(&mut self, ui: &mut Ui<'_>) {
         let p = style::pal(ui);
-        let inset = ui.title_bar_insets().left.max(78.0);
+        let left = ui.title_bar_insets().left;
+        let inset = if cfg!(target_os = "macos") { left.max(78.0) } else { left.max(12.0) };
         let mut select = None;
         let mut close = None;
         let mut moved = None;

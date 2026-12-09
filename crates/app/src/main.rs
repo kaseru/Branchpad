@@ -317,6 +317,8 @@ fn main() -> Result<(), cpui::Error> {
         .size(1440, 900)
         .min_size(900, 560)
         .integrated_title_bar(true)
+        // Linux: bỏ thanh tiêu đề của hệ thống; thanh tab repo kéo được cửa sổ, mép cửa sổ kéo để đổi cỡ.
+        .decorations(!cfg!(target_os = "linux"))
         .themes(light, dark)
         .keymap(keymap);
     // Các font chữ đều chọn được trong Cài đặt (trình soạn).

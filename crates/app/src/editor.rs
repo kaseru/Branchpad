@@ -187,12 +187,14 @@ pub struct Editor {
     close_hover: Option<u64>,
     /// Tab đang kéo đang ở trên tab này (khung hình trước): vạch chỗ thả.
     drop_at: Option<usize>,
+    /// File kéo từ cây file đang ở trên trình soạn (khung trước): viền màu nhấn báo thả được.
+    file_drop: bool,
 }
 
 impl Editor {
     pub fn new(auto_save: bool, waker: Option<Waker>) -> Self {
         let (tx, rx) = mpsc::channel();
-        Self { tabs: Vec::new(), active: 0, errors: Vec::new(), closing: None, auto_save, save_as: None, tx, rx, waker, next_id: 0, close_hover: None, drop_at: None }
+        Self { tabs: Vec::new(), active: 0, errors: Vec::new(), closing: None, auto_save, save_as: None, tx, rx, waker, next_id: 0, close_hover: None, drop_at: None, file_drop: false }
     }
 
     fn new_tab(&mut self, path: PathBuf) -> FileTab {
@@ -613,6 +615,26 @@ impl RepoTab {
                 tab.view.goto = Some(String::new());
                 self.reveal_editor();
             }
+        }
+    }
+
+    /// Trình soạn nhận file kéo từ cây file: thả vào thì mở hẳn (không phải tab xem nhanh) các file, bỏ thư mục.
+    pub fn editor_pane_with_drop(&mut self, ui: &mut Ui<'_>) {
+        let p = style::pal(ui);
+        let mut col = ui.column().fill().overflow_hidden();
+        if self.editor.file_drop {
+            col = col.border(2, p.primary);
+        }
+        let (_, r) = col.children_with_response(|ui| self.editor_pane(ui));
+        let mut target = ui.drop_target::<branchpad_chat::FileDrag>(&r);
+        let hover = target.hovered();
+        let dropped = target.drop();
+        if hover != self.editor.file_drop {
+            self.editor.file_drop = hover;
+            ui.request_repaint();
+        }
+        for path in dropped.into_iter().flat_map(|d| d.0).filter(|p| p.is_file()) {
+            self.open_file(&path, true);
         }
     }
 

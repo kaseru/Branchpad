@@ -131,6 +131,10 @@ pub struct RepoTab {
     pub ref_open: std::collections::BTreeMap<String, bool>,
     /// File đang chọn ở cây file (⌘ / ⇧-click chọn nhiều để so sánh).
     pub files_sel: Vec<PathBuf>,
+    /// Lần bấm chuột gần nhất trúng cây file: phím của cây (F2 đổi tên) chạy dù trình soạn vừa lấy focus khi mở file.
+    pub tree_active: bool,
+    /// Vùng cây file lần vẽ trước.
+    pub tree_rect: cpui::Rect,
 }
 
 /// Phần nặng khi mở repo (các lệnh `git`, đọc thư mục gốc, nội dung HEAD của file đang mở), chạy được ở
@@ -285,6 +289,8 @@ impl RepoTab {
             change_sel: std::collections::BTreeSet::new(),
             change_anchor: None,
             files_sel: Vec::new(),
+            tree_active: false,
+            tree_rect: cpui::Rect::new(0.0, 0.0, 0.0, 0.0),
             collapsed,
             ref_open: std::collections::BTreeMap::new(),
             repo,
@@ -758,7 +764,7 @@ impl RepoTab {
             ui.column().fill().overflow_hidden().children(|ui| match pane {
                 Pane::Side => tab.sidebar(ui),
                 Pane::Center => tab.center(ui),
-                Pane::Editor => tab.editor_pane(ui),
+                Pane::Editor => tab.editor_pane_with_drop(ui),
                 Pane::Agent => {
                     let p = style::pal(ui);
                     tab.chat.chrome = Some(branchpad_chat::view::Chrome {

@@ -43,6 +43,11 @@ enum Bg {
     History(Result<Vec<SessionSummary>, String>),
 }
 
+/// File / thư mục đang kéo trong cửa sổ (từ cây file của app): thả vào panel thì ảnh được đính kèm, còn lại chèn
+/// `@đường/dẫn` vào ô soạn.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileDrag(pub Vec<PathBuf>);
+
 /// Việc khung chat nhờ app làm (app đọc rồi xoá sau mỗi lần vẽ).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Request {
@@ -113,8 +118,20 @@ pub struct ChatApp {
     pub agy_models: Vec<(String, String)>,
     /// Hạn mức gói theo CLI.
     pub quota: HashMap<CliKind, quota::Quota>,
+    /// File kéo từ cây file đang ở trên panel (khung trước): viền màu nhấn báo thả được.
+    drop_hover: bool,
     bg_tx: Sender<Bg>,
     bg_rx: Receiver<Bg>,
+}
+
+/// `@đường/dẫn` cho file thả vào ô soạn: tương đối so với repo nếu nằm trong repo, thư mục có `/` ở cuối, đường
+/// dẫn có khoảng trắng thì đặt trong ngoặc kép.
+fn mention(repo: &Path, path: &Path) -> String {
+    let mut s = path.strip_prefix(repo).unwrap_or(path).to_string_lossy().replace('\\', "/");
+    if path.is_dir() && !s.ends_with('/') {
+        s.push('/');
+    }
+    if s.contains(char::is_whitespace) { format!("@\"{s}\"") } else { format!("@{s}") }
 }
 
 /// CLI cho phiên mới: theo Cài đặt, "Auto" thì CLI đầu tiên có trên máy, không có thì Claude.
@@ -184,6 +201,7 @@ impl ChatApp {
             focus_composer: false,
             agy_models: Vec::new(),
             quota: HashMap::new(),
+            drop_hover: false,
             bg_tx,
             bg_rx,
             bench: None,
@@ -521,6 +539,25 @@ impl ChatApp {
         }
     }
 
+    /// File / thư mục kéo từ cây file thả vào panel: ảnh đính kèm như ảnh, còn lại chèn `@đường/dẫn` (tương đối so
+    /// với repo nếu nằm trong repo) vào cuối ô soạn rồi đưa con trỏ vào ô soạn.
+    pub fn drop_paths(&mut self, paths: Vec<PathBuf>) {
+        let (images, others): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| session::is_image_file(p));
+        if !images.is_empty() {
+            self.attach(images);
+        }
+        if !others.is_empty() {
+            let mentions: Vec<String> = others.iter().map(|p| mention(&self.repo, p)).collect();
+            if !self.input.is_empty() && !self.input.ends_with(char::is_whitespace) {
+                self.input.push(' ');
+            }
+            self.input.push_str(&mentions.join(" "));
+            self.input.push(' ');
+        }
+        self.show_history = false;
+        self.focus_composer = true;
+    }
+
     /// Ảnh trong clipboard (Cmd+V): lưu PNG vào thư mục đính kèm rồi đính kèm.
     pub fn paste_image(&mut self, png: &[u8]) {
         let Some(dir) = agent_history::attachments_dir() else { return };
@@ -569,7 +606,12 @@ impl ChatApp {
             self.send(self.active, prompt, Some(ui.waker()));
         }
 
-        let (_, frame) = ui.column().fill().overflow_hidden().children_with_response(|ui| {
+        let ring = self.drop_hover.then(|| self.chrome(ui).primary);
+        let mut panel = ui.column().fill().overflow_hidden();
+        if let Some(c) = ring {
+            panel = panel.border(2, c);
+        }
+        let (_, frame) = panel.children_with_response(|ui| {
             self.tabs(ui);
             self.session_bar(ui);
             if self.show_history {
@@ -582,6 +624,16 @@ impl ChatApp {
         if frame.rect().w > 0.0 {
             self.panel_w = frame.rect().w;
             self.panel_rect = frame.rect();
+        }
+        // File kéo từ cây file của app thả vào panel.
+        let mut target = ui.drop_target::<FileDrag>(&frame);
+        let hover = target.hovered();
+        if let Some(FileDrag(paths)) = target.drop() {
+            self.drop_paths(paths);
+        }
+        if hover != self.drop_hover {
+            self.drop_hover = hover;
+            ui.request_repaint();
         }
         // Ảnh kéo từ Finder thả vào panel (cả khi AI đang chạy: gửi kèm tin nhắn xếp hàng).
         let dropped = ui.dropped_files().to_vec();

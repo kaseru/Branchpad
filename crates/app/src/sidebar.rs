@@ -141,6 +141,9 @@ impl RepoTab {
         });
         ui.separator();
         self.nav(ui, &p);
+        if self.side != SideTab::Files {
+            self.tree_active = false;
+        }
         match self.side {
             SideTab::Changes => self.changes_view(ui, &p),
             SideTab::Commits => self.git_view(ui, &p),
@@ -446,9 +449,10 @@ impl RepoTab {
         let active = self.editor.active_path().map(Path::to_path_buf);
         let picked = self.files_sel.clone();
         let mut toggle = None;
+        let mut dir_click = None;
         let mut click: Option<(PathBuf, String, u8)> = None;
         let mut menu: Option<(PathBuf, bool, &'static str)> = None;
-        ui.list(rows.len()).row_height(style::row_h()).fill().show(|ui, i| {
+        let (_, tree_r) = ui.column().w_fill().h_fill().children_with_response(|ui| ui.list(rows.len()).row_height(style::row_h()).fill().show(|ui, i| {
             let row_d = &rows[i];
             let e = &row_d.entry;
             let mark = if e.is_dir { self.index.dir_has_changes(&e.rel).then_some('M') } else { self.index.mark_of(&e.rel) };
@@ -475,9 +479,16 @@ impl RepoTab {
                     text_v(pt, font_xs().bold(), w - 18.0, h, &m.to_string(), c);
                 }
             });
+            // Kéo dòng sang trình soạn (mở file) / panel AI (chèn `@đường/dẫn`): dòng nằm trong nhóm đang chọn thì kéo
+            // cả nhóm.
+            ui.drag_source(&r.r, || {
+                let group = picked.len() > 1 && picked.contains(&e.path);
+                branchpad_chat::FileDrag(if group { picked.clone() } else { vec![e.path.clone()] })
+            });
             if r.clicked() {
                 if e.is_dir {
                     toggle = Some(e.path.clone());
+                    dir_click = Some(e.path.clone());
                 } else {
                     // 0 bấm một lần, 1 bấm đúp, 2 ⌘ / ⇧-click (chọn nhiều).
                     let kind = if r.double_clicked() { 1 } else if ui.input().command || ui.input().shift { 2 } else { 0 };
@@ -525,7 +536,21 @@ impl RepoTab {
                     }
                 }
             });
-        });
+        }));
+        self.tree_rect = tree_r.rect();
+        // Bấm chuột ở đâu đó (trừ menu chuột phải của cây đang mở): cây file có "focus" khi bấm trúng nó.
+        if ui.input().pressed && menu.is_none() {
+            self.tree_active = ui.input().pointer.is_some_and(|(x, y)| tree_r.rect().contains(x, y));
+        }
+        if let Some(names) = ui.drag_payload::<branchpad_chat::FileDrag>().map(|d| drag_label(&d.0)) {
+            ui.drag_preview(|ui| {
+                ui.text(names).text_size(SM);
+            });
+        }
+        // Bấm thư mục: chọn nó (F2 đổi tên được), không đổi tập chọn khi đang giữ ⌘ / ⇧.
+        if let Some(d) = dir_click.filter(|_| !ui.input().command && !ui.input().shift) {
+            self.files_sel = vec![d];
+        }
         if let Some(d) = toggle {
             if let Err(e) = self.tree.toggle(&self.repo, &d) {
                 self.note(t!("sidebar.error.open_folder", e = e), true);
@@ -536,6 +561,26 @@ impl RepoTab {
         }
         if let Some((path, _, what)) = menu {
             self.file_menu(ui, path, what);
+        }
+        self.files_keys(ui);
+    }
+
+    /// Phím ở cây file khi lần bấm gần nhất trúng cây: F2 đổi tên file / thư mục đang chọn (chưa chọn gì thì file đang mở).
+    fn files_keys(&mut self, ui: &mut Ui<'_>) {
+        if !ui.key_pressed(Key::F2) || self.prompt.is_some() || self.confirm.is_some() || self.quick.is_some() {
+            return;
+        }
+        // Vừa bấm chỗ khác (trình soạn, ô soạn AI…): F2 không thuộc về cây file.
+        if !self.tree_active {
+            return;
+        }
+        let target = match self.files_sel.as_slice() {
+            [one] => Some(one.clone()),
+            [] => self.editor.tabs.get(self.editor.active).filter(|t| t.is_file()).map(|t| t.path.clone()),
+            _ => None,
+        };
+        if let Some(path) = target.filter(|p| p.exists() && p.as_path() != self.repo.workdir()) {
+            self.file_menu(ui, path, "rename");
         }
     }
 
@@ -570,6 +615,8 @@ impl RepoTab {
     /// xem nhanh.
     pub fn tree_click(&mut self, path: PathBuf, rel: String, kind: u8) {
         if kind == 2 {
+            // Thư mục (chọn bằng bấm thường) không nằm chung nhóm chọn nhiều file.
+            self.files_sel.retain(|p| !p.is_dir());
             if self.files_sel.is_empty() {
                 // Bắt đầu chọn nhiều từ file đang mở.
                 self.files_sel.extend(self.editor.active_path().filter(|p| p.is_file() && *p != path).map(Path::to_path_buf));
@@ -1029,6 +1076,16 @@ impl RepoTab {
             return;
         }
         self.confirm = Some((Confirm::CheckoutCommit(id), false));
+    }
+}
+
+/// Chữ trên ô xem trước khi kéo file: tên file, nhiều file thì "tên (+n)".
+fn drag_label(paths: &[PathBuf]) -> String {
+    let name = |p: &PathBuf| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    match paths {
+        [] => String::new(),
+        [one] => name(one),
+        [first, rest @ ..] => format!("{} (+{})", name(first), rest.len()),
     }
 }
 

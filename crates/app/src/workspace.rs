@@ -1281,6 +1281,96 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Cây file: bấm file rồi F2 mở hộp đổi tên (bấm sang trình soạn thì F2 thôi đổi tên); kéo file thả vào trình
+    /// soạn thì mở hẳn, thả vào panel AI thì chèn `@đường/dẫn` vào ô soạn.
+    #[test]
+    fn file_tree_f2_rename_and_drag_out() {
+        let dir = std::env::temp_dir().join(format!("bp-treedrag-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub/x.txt"), "x").unwrap();
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "b\n").unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let mut settings = Settings::default();
+        settings.repo_state.insert(dir.clone(), branchpad_core::settings::RepoState { show_agent: true, ..Default::default() });
+        let mut app = Workspace::new(settings, vec![dir.clone()]);
+        let mut target = Offscreen::new(1440.0, 900.0, 1.0).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        let mut frames = |ctx: &mut Context, app: &mut Workspace, n: usize| {
+            for _ in 0..n {
+                ctx.frame(&mut target, app);
+            }
+        };
+        frames(&mut ctx, &mut app, 4);
+        // Vị trí dòng theo cây lúc này (bấm thư mục mở nó ra, các dòng dưới dịch xuống).
+        let row_at = |app: &Workspace, name: &str| {
+            let names: Vec<String> = app.tabs[0].tree.rows().iter().map(|r| r.entry.name.clone()).collect();
+            let r = app.tabs[0].tree_rect;
+            let i = names.iter().position(|n| n == name).unwrap_or_else(|| panic!("{name} in {names:?}"));
+            (r.x + 60.0, r.y + (i as f32 + 0.5) * crate::style::row_h())
+        };
+        // Nhấn ở `from`, kéo qua các điểm giữa, thả ở `to` (from == to: bấm thường).
+        let drag = |ctx: &mut Context, app: &mut Workspace, frames: &mut dyn FnMut(&mut Context, &mut Workspace, usize), from: (f32, f32), to: (f32, f32)| {
+            ctx.input.pointer = Some(from);
+            (ctx.input.pressed, ctx.input.down) = (true, true);
+            frames(ctx, app, 1);
+            ctx.input.pressed = false;
+            for k in 1..=6 {
+                let t = k as f32 / 6.0;
+                ctx.input.pointer = Some((from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t));
+                frames(ctx, app, 1);
+            }
+            (ctx.input.down, ctx.input.released) = (false, true);
+            frames(ctx, app, 1);
+            ctx.input.released = false;
+            frames(ctx, app, 3);
+        };
+        assert!(app.tabs[0].tree_rect.h > 0.0, "tree laid out");
+        // Bấm a.txt (mở tab xem nhanh, trình soạn lấy focus) rồi F2: hỏi tên mới cho a.txt.
+        let a = row_at(&app, "a.txt");
+        drag(&mut ctx, &mut app, &mut frames, a, a);
+        assert_eq!(app.tabs[0].files_sel, vec![dir.join("a.txt")]);
+        ctx.input.push_key(Key::F2);
+        frames(&mut ctx, &mut app, 2);
+        assert!(matches!(&app.tabs[0].prompt, Some((crate::repo::Prompt::RenameFile { path }, _, _)) if *path == dir.join("a.txt")), "F2 renames the selected file");
+        app.tabs[0].prompt = None;
+        frames(&mut ctx, &mut app, 2);
+        // Bấm thư mục: chọn nó, F2 đổi tên thư mục.
+        let sub = row_at(&app, "sub");
+        drag(&mut ctx, &mut app, &mut frames, sub, sub);
+        ctx.input.push_key(Key::F2);
+        frames(&mut ctx, &mut app, 2);
+        assert!(matches!(&app.tabs[0].prompt, Some((crate::repo::Prompt::RenameFile { path }, _, _)) if *path == dir.join("sub")), "F2 renames the selected folder");
+        app.tabs[0].prompt = None;
+        frames(&mut ctx, &mut app, 2);
+        // Bấm vào trình soạn: F2 không còn thuộc về cây file.
+        let r = app.tabs[0].editor.tabs[0].view.view_rect;
+        assert!(r.w > 0.0, "editor laid out");
+        let inside = (r.x + 100.0, r.y + 8.0);
+        drag(&mut ctx, &mut app, &mut frames, inside, inside);
+        ctx.input.push_key(Key::F2);
+        frames(&mut ctx, &mut app, 2);
+        assert!(app.tabs[0].prompt.is_none(), "F2 in the editor does not rename");
+        // Kéo b.txt thả vào giữa trình soạn: mở hẳn (không phải tab xem nhanh).
+        let center = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        let b = row_at(&app, "b.txt");
+        drag(&mut ctx, &mut app, &mut frames, b, center);
+        let ed = &app.tabs[0].editor;
+        let b = ed.tabs.iter().find(|t| t.path == dir.join("b.txt")).expect("b.txt opened by drop");
+        assert!(!b.transient, "dropped file is pinned");
+        assert_eq!(ed.active_path(), Some(dir.join("b.txt").as_path()));
+        // Kéo a.txt rồi thư mục sub thả vào panel AI: chèn `@a.txt @sub/` vào ô soạn.
+        let pr = app.tabs[0].chat.panel_rect;
+        assert!(pr.w > 0.0, "AI panel laid out");
+        let chat = (pr.x + pr.w / 2.0, pr.y + pr.h / 2.0);
+        let (a, sub) = (row_at(&app, "a.txt"), row_at(&app, "sub"));
+        drag(&mut ctx, &mut app, &mut frames, a, chat);
+        drag(&mut ctx, &mut app, &mut frames, sub, chat);
+        assert_eq!(app.tabs[0].chat.input, "@a.txt @sub/ ");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn typing(agent: bool) {
         let dir = std::env::temp_dir().join(format!("bp-e2e-{}-{agent}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

@@ -53,6 +53,7 @@ Chép / dán đi qua XWayland (Ubuntu có sẵn).
 | Cmd+P | Mở file nhanh |
 | Cmd+N | File mới chưa đặt tên (hoặc bấm đúp chỗ trống trên thanh tab file); Cmd+S lần đầu mới hỏi nơi lưu |
 | Cmd+Shift+F | Tìm chữ trong cả thư mục |
+| F2 | Đổi tên file / thư mục đang chọn ở cây file |
 | Cmd+S / Cmd+W | Lưu / đóng tab file |
 | Cmd+/ | Bật/tắt chú thích dòng |
 | Ctrl+G | Đến dòng |

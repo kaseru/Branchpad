@@ -23,6 +23,9 @@ const TEXT_X: f32 = 108.0;
 thread_local! {
     /// Bề rộng một ký tự chữ đều của khung diff, đo lúc vẽ (font đổi thì đổi theo).
     static CHAR_W: Cell<f32> = const { Cell::new(7.8) };
+    /// Bề rộng khung diff lần vẽ trước: khung diff mới (chọn file khác, đọc lại diff) xuống dòng theo đó ngay khung
+    /// hình đầu, không vẽ một khung dòng dài chưa xuống dòng rồi mới xuống dòng (nháy).
+    static LAST_W: Cell<f32> = const { Cell::new(0.0) };
 }
 
 /// Một dòng của khung diff.
@@ -748,8 +751,11 @@ fn diff_list(ui: &mut Ui<'_>, p: &Pal, diff: &DiffView, side: Option<WorkingSide
     let mono = style::mono(DIFF_FONT);
     let sign_f = style::mono(DIFF_FONT).bold();
     let char_w = CHAR_W.with(Cell::get);
-    // Chưa biết bề rộng (khung đầu): chưa xuống dòng.
-    let width = diff.width.get();
+    // Khung mới chưa đo: lấy bề rộng khung diff vẽ lần trước; chưa từng vẽ thì chưa xuống dòng.
+    let width = match diff.width.get() {
+        w if w > 0.0 => w,
+        _ => LAST_W.with(Cell::get),
+    };
     let cols = if width > 0.0 { ((width - TEXT_X - 8.0) / char_w).floor().max(20.0) as usize } else { usize::MAX };
     let wrap = diff.wrapped(cols);
     let rows = &diff.rows;
@@ -821,9 +827,16 @@ fn diff_list(ui: &mut Ui<'_>, p: &Pal, diff: &DiffView, side: Option<WorkingSide
     }
     // Bề rộng / cỡ chữ đổi: dựng lại chỗ xuống dòng ở khung sau.
     let w = list.rect().w;
-    if (w - diff.width.get()).abs() > 0.5 || CHAR_W.with(Cell::get) != char_w {
+    if w > 0.0 {
+        LAST_W.with(|c| c.set(w));
+    }
+    let char_changed = CHAR_W.with(Cell::get) != char_w;
+    if (w - diff.width.get()).abs() > 0.5 || char_changed {
         diff.width.set(w);
-        ui.request_repaint();
+        // Chỉ vẽ lại khi chỗ xuống dòng thật sự đổi (khung mới đã xuống dòng theo bề rộng lần trước thì thôi).
+        if (w - width).abs() > 0.5 || char_changed {
+            ui.request_repaint();
+        }
     }
 }
 

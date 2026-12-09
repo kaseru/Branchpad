@@ -389,6 +389,20 @@ impl RepoTab {
         if !self.repo.is_git() {
             return;
         }
+        self.refresh_status();
+        self.state = self.repo.state();
+        self.refs = self.repo.refs().unwrap_or_default();
+        self.remotes = self.repo.remotes().unwrap_or_default();
+        self.stashes = self.repo.stashes().unwrap_or_default();
+        self.worktrees = self.repo.worktrees().unwrap_or_default();
+    }
+
+    /// Chỉ đọc lại trạng thái file (`git status`): file trong thư mục làm việc đổi (AI đang ghi file) không đổi
+    /// được nhánh, remote, stash hay worktree, khỏi chạy thêm năm lệnh git trên luồng giao diện mỗi đợt.
+    fn refresh_status(&mut self) {
+        if !self.repo.is_git() {
+            return;
+        }
         match self.repo.status() {
             Ok(s) => {
                 self.index = StatusIndex::new(&s);
@@ -396,11 +410,6 @@ impl RepoTab {
             }
             Err(e) => self.note(e.to_string(), true),
         }
-        self.state = self.repo.state();
-        self.refs = self.repo.refs().unwrap_or_default();
-        self.remotes = self.repo.remotes().unwrap_or_default();
-        self.stashes = self.repo.stashes().unwrap_or_default();
-        self.worktrees = self.repo.worktrees().unwrap_or_default();
     }
 
     /// Nhận sự kiện file / việc nền / AI (cả khi tab không hiện).
@@ -412,14 +421,24 @@ impl RepoTab {
             paths.extend(b.paths);
         }
         if !paths.is_empty() || git {
-            self.refresh();
+            let (head, refs, stashes) = (self.status.head_oid.clone(), self.refs.clone(), self.stashes.clone());
+            if git {
+                self.refresh();
+            } else {
+                self.refresh_status();
+            }
             self.tree.refresh_paths(&self.repo, paths.iter());
             for name in self.editor.reload_changed(&paths) {
                 // AI đang chạy sửa file mà trình soạn còn sửa chưa lưu: báo trong khung chat như bản GPUI.
                 self.chat.warn_if_running(crate::t!("agent.warning.unsaved", file = &name));
             }
-            if git {
+            // `.git` đổi chỉ vì index (stage, `git add` của AI…): lịch sử và bản HEAD của file đang mở vẫn thế, khỏi
+            // đọc lại cả trang lịch sử và nội dung HEAD của mọi tab.
+            let head_moved = self.status.head_oid != head;
+            if git && (head_moved || self.refs != refs || self.stashes != stashes) {
                 self.history.reload(&self.repo);
+            }
+            if git && head_moved {
                 self.refresh_editor_bases();
             }
             self.detail.refresh_working(&self.repo);

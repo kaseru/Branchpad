@@ -875,7 +875,7 @@ mod tests {
         std::fs::write(&png, b"\x89PNG").unwrap();
         let txt = dir.join("note.txt");
         std::fs::write(&txt, "x").unwrap();
-        let mut app = Host(ChatApp::with_settings(dir.clone(), Settings::default()));
+        let mut app = Host(with_cli(ChatApp::with_settings(dir.clone(), Settings::default())));
         let mut target = Offscreen::new(420.0, 700.0, 1.0).unwrap();
         let mut ctx = Context::new(Theme::dark());
         ctx.frame(&mut target, &mut app);
@@ -923,13 +923,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Có sẵn CLI (không dò trên máy): máy không cài `claude` (CI) thì khung chat hiện màn "thiếu CLI" thay cho
+    /// cuộc chat, các test bấm vào tin nhắn không trúng gì.
+    fn with_cli(mut app: ChatApp) -> ChatApp {
+        app.bins = vec![(CliKind::Claude, PathBuf::from("/usr/bin/true"))];
+        app
+    }
+
     /// Chuột phải lên câu trả lời của AI: trích cả tin (không bôi đen), hoặc đúng chữ đang chọn (bấm đúp một
     /// từ); thẻ trích dẫn hiện trên ô soạn và ghép vào tin gửi đi. Ảnh `BP_QUOTE_SNAP` để xem bằng mắt.
     #[test]
     fn right_click_quotes_a_reply() {
         let dir = std::env::temp_dir().join(format!("bp-quote-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut app = Host(ChatApp::with_settings(dir.clone(), Settings::default()));
+        let mut app = Host(with_cli(ChatApp::with_settings(dir.clone(), Settings::default())));
         let reply = "Đổi tên hàm load_config thành read_settings";
         app.0.sessions[0].items.push(Item::User("đổi tên giúp".into()));
         app.0.sessions[0].items.push(Item::Text(reply.into()));
@@ -1006,7 +1013,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("bp-sent-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let icon = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/icon/icon.png");
-        let mut app = Host(ChatApp::with_settings(dir.clone(), Settings::default()));
+        let mut app = Host(with_cli(ChatApp::with_settings(dir.clone(), Settings::default())));
         app.0.sessions[0].items.push(Item::User(session::join_images("xem ảnh này", &[icon.clone()])));
         let mut target = Offscreen::new(460.0, 600.0, 1.0).unwrap();
         let mut ctx = Context::new(Theme::dark());
@@ -1044,7 +1051,7 @@ mod tests {
     fn selecting_across_reply_lines_copies_them() {
         let dir = std::env::temp_dir().join(format!("bp-sel-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut app = Host(ChatApp::with_settings(dir.clone(), Settings::default()));
+        let mut app = Host(with_cli(ChatApp::with_settings(dir.clone(), Settings::default())));
         app.0.sessions[0].items.push(Item::Text("Đã sửa xong:\n\n- đổi tên hàm\n- thêm test\n- cập nhật README".into()));
         let mut target = Offscreen::new(460.0, 600.0, 1.0).unwrap();
         let mut ctx = Context::new(Theme::dark());
@@ -1089,7 +1096,7 @@ mod tests {
     fn composer_resizes_by_dragging_its_top_edge() {
         let dir = std::env::temp_dir().join(format!("bp-grip-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut app = Host(ChatApp::with_settings(dir.clone(), Settings::default()));
+        let mut app = Host(with_cli(ChatApp::with_settings(dir.clone(), Settings::default())));
         let mut target = Offscreen::new(460.0, 700.0, 1.0).unwrap();
         let mut ctx = Context::new(Theme::dark());
         for _ in 0..4 {
@@ -1167,7 +1174,7 @@ mod tests {
     fn view_diff_on_a_file_card() {
         let dir = std::env::temp_dir().join(format!("bp-diff-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut app = Host(ChatApp::with_settings(dir.clone(), Settings::default()));
+        let mut app = Host(with_cli(ChatApp::with_settings(dir.clone(), Settings::default())));
         app.0.sessions[0].items = vec![Item::User("sửa".into()), Item::File("src/main.rs".into())];
         let mut target = Offscreen::new(460.0, 600.0, 1.0).unwrap();
         let mut ctx = Context::new(Theme::dark());

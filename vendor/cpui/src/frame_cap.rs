@@ -24,6 +24,7 @@ pub(crate) fn max_frame_rate() -> Option<f32> {
 }
 
 /// Khoảng tối thiểu giữa hai frame; nhịp đến sớm hơn 0.9 lần khoảng này thì bỏ qua (như bản vá gpui).
+#[cfg_attr(not(target_vendor = "apple"), allow(dead_code))] // [Branchpad] chỉ display link của Apple dùng.
 pub(crate) fn min_interval() -> Option<Duration> {
     max_frame_rate().map(|f| Duration::from_secs_f32(0.9 / f))
 }

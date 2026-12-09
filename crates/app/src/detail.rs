@@ -892,6 +892,31 @@ pub(crate) mod tests {
         assert_eq!(wrap_rows(&rows, usize::MAX).len(), 3);
     }
 
+    /// File đổi trên đĩa (AI đang ghi): diff không đổi thì giữ nguyên khung, đổi thì khung mới giữ bề rộng cũ (không
+    /// có khung hình nào vẽ dòng dài chưa xuống dòng, khung diff khỏi nháy).
+    #[test]
+    fn refresh_working_keeps_layout() {
+        let dir = temp_repo("refresh-diff");
+        let repo = Repo::open(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "one\nTWO\nthree\n").unwrap();
+        let mut d = Detail::working(&repo, "a.txt".into(), WorkingSide::Unstaged);
+        let width = |d: &Detail| match d {
+            Detail::Working { diff, .. } => diff.width.get(),
+            _ => panic!("working diff expected"),
+        };
+        if let Detail::Working { diff, .. } = &d {
+            diff.width.set(640.0);
+        }
+        d.refresh_working(&repo);
+        assert_eq!(width(&d), 640.0, "same diff: view kept");
+        std::fs::write(dir.join("a.txt"), "one\nTWO\nthree\nfour\n").unwrap();
+        d.refresh_working(&repo);
+        let Detail::Working { diffs, .. } = &d else { panic!() };
+        assert!(diffs[0].hunks[0].lines.iter().any(|l| l.text == "four"), "diff reloaded");
+        assert_eq!(width(&d), 640.0, "new view keeps the width");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn renamed_file_header_shows_both_names() {
         let d = FileDiff { old_path: Some("old.rs".into()), new_path: Some("new.rs".into()), ..Default::default() };

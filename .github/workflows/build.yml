@@ -67,3 +67,30 @@ jobs:
         with:
           name: ${{ matrix.name }}
           path: dist/Branchpad-macos.zip
+
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Gói hệ thống cho cửa sổ Wayland / X11 (winit, wayland-client); xem README mục Ubuntu.
+      - name: Install system packages
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev fonts-dejavu-core
+      - name: Build
+        run: cargo build -p branchpad
+      - name: Test
+        run: |
+          git config --global user.name ci && git config --global user.email ci@example.com
+          cargo test --workspace
+      # Ảnh giao diện vẽ không cần màn hình, để soát bản Linux.
+      - name: Snapshot
+        run: |
+          mkdir -p dist
+          cargo run -p branchpad -- --snapshot dist/snapshot-light.png .
+          cargo run -p branchpad -- --snapshot dist/snapshot-dark.png --dark .
+      - name: Upload snapshot
+        uses: actions/upload-artifact@v4
+        with:
+          name: branchpad-linux-snapshot
+          path: dist/*.png

@@ -2,7 +2,7 @@
 
 ## Mục tiêu
 
-`cargo run -p branchpad -- .` trên Ubuntu 24.04 (X11 và Wayland) mở cửa sổ, vẽ đủ giao diện như bản macOS và dùng
+`cargo run -p branchpad -- .` trên Ubuntu 24.04 (Wayland là phiên chính người dùng dùng, X11 thử thêm) mở cửa sổ, vẽ đủ giao diện như bản macOS và dùng
 được các việc hằng ngày (xem / stage / commit, pull / push, soạn file, panel AI). Đo bằng: CI có job Ubuntu build +
 `cargo test --workspace` xanh, và bảng thử tay ở GĐ6 đạt hết.
 
@@ -26,6 +26,20 @@
   - Mở link trong xem trước markdown gọi lệnh `open` (`crates/app/src/editor.rs`).
   - Log panic ghi vào `~/Library/Logs/Branchpad` (`crates/app/src/main.rs`).
   - Chữ "Reveal in Finder", "Stored securely in macOS Keychain" và mục token trong Cài đặt.
+
+## Đã làm (2026-12-09)
+
+- GĐ1: job `linux` (ubuntu-24.04) trong CI build + `cargo test --workspace` + chụp ảnh giao diện; 5 test panel AI
+  hỏng vì máy CI không cài `claude` (hiện màn "thiếu CLI") nay không phụ thuộc máy. README có mục Ubuntu.
+- GĐ2: thanh tab repo chỉ chừa 78px trên macOS; log panic Linux ở `~/.local/state/branchpad/panic.log`.
+- GĐ3: Ctrl+A/E/K/D/H kiểu macOS chỉ bật trên macOS; Linux Ctrl+⌫ / Ctrl+Delete xoá theo từ; chữ phím tắt lấy
+  từ một hàm chung trong `i18n.rs` (macOS `⌘P`, Linux `Ctrl+P`).
+- GĐ4: mở link qua hàm chung trong `core` (Linux `xdg-open`); ẩn mục token Keychain và "SF Mono" trên Linux;
+  "Show in Files". Không cần sửa: font mặc định đã là font chữ đều của hệ thống qua CPUI (giá trị "Menlo" lạ thì rơi
+  về đó), dò CLI đã có `~/.local/bin`, `~/.npm-global/bin`, nvm, fnm.
+- GĐ5: `scripts/release-linux.sh` (+ `--install` vào `~/.local`), `scripts/linux/branchpad.desktop`; CI tải
+  `branchpad-linux-x86_64`.
+- Còn lại: GĐ6 (người dùng thử tay trên Wayland).
 
 ## Ràng buộc chung
 

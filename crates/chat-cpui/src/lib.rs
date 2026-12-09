@@ -1128,8 +1128,13 @@ mod tests {
         if let Ok(out) = std::env::var("BP_COMPOSER_SNAP") {
             snapshot::render(&mut app.0, 460.0, 700.0, true, std::path::Path::new(&out), |_| false).unwrap();
         }
-        // Thanh nắm đã lên 100 px theo ô; kéo xuống thật xa: về tối thiểu.
-        drag(&mut ctx, &mut app, y - 100.0, y + 400.0);
+        // Thanh nắm đã lên ~100 px theo ô (cao dòng chữ đổi chút theo font của máy); kéo xuống thật xa: về tối thiểu.
+        for dy in (-12..=12).step_by(2) {
+            drag(&mut ctx, &mut app, y - 100.0 + dy as f32, y + 400.0);
+            if app.0.input_rows == view::INPUT_ROWS {
+                break;
+            }
+        }
         assert_eq!(app.0.input_rows, view::INPUT_ROWS);
         let _ = std::fs::remove_dir_all(&dir);
     }

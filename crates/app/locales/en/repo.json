@@ -6,7 +6,7 @@
   "repo.commit.busy": "Committing…",
   "repo.commit.done": "Committed",
   "repo.commit.nothing_staged": "No files are staged",
-  "repo.commit.placeholder": "Commit message (Cmd+Enter to commit)",
+  "repo.commit.placeholder": "Commit message ({keys} to commit)",
   "repo.fetch.busy": "Fetching…",
   "repo.fetch.done": "Fetch complete",
   "repo.pull.busy": "Pulling…",
@@ -21,7 +21,7 @@
   "repo.sequence.continuing": "Continuing…",
   "repo.sequence.skipping": "Skipping…",
   "repo.toolbar.find": "Find",
-  "repo.toolbar.quick_open_tooltip": "Open file (Cmd+P)",
+  "repo.toolbar.quick_open_tooltip": "Open file ({keys})",
   "repo.toolbar.fetch_tooltip": "Fetch all remotes",
   "repo.toolbar.hide_editor": "Hide editor",
   "repo.toolbar.no_commits": "(no commits yet)",
@@ -31,5 +31,5 @@
   "repo.pull.dirty_title": "You have local changes",
   "repo.pull.dirty_detail": "They may conflict with the incoming commits. Stash them, pull, then re-apply them?",
   "repo.pull.dirty_ok": "Stash & Pull",
-  "repo.toolbar.agent_tooltip": "AI panel: Claude Code / Codex / Antigravity (Cmd+4)"
+  "repo.toolbar.agent_tooltip": "AI panel: Claude Code / Codex / Antigravity ({keys})"
 }

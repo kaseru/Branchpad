@@ -4,7 +4,7 @@
   "editor.close.save_detail": "If you don't save, your changes will be lost.",
   "editor.close.save_title": "Save changes to {name}?",
   "editor.empty.open_hint": "Open a file from the Files tab to edit it here",
-  "editor.empty.quick_open_hint": "Cmd+P to quick open",
+  "editor.empty.quick_open_hint": "{keys} to quick open",
   "editor.error.binary": "{name} is a binary file and cannot be opened",
   "editor.error.save_failed": "Could not save {name}: {error}",
   "editor.error.compare_too_large": "Files larger than {mb}MB cannot be compared",

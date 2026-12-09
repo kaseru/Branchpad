@@ -875,7 +875,7 @@ impl RepoTab {
                 }
             });
             ui.spacer();
-            ui.button("").icon(IconName::Search).small().ghost().tooltip(t!("repo.toolbar.quick_open_tooltip")).action(Command::QuickOpen);
+            ui.button("").icon(IconName::Search).small().ghost().tooltip(t!("repo.toolbar.quick_open_tooltip", keys = crate::i18n::keys("mod-p"))).action(Command::QuickOpen);
             ui.button(t!("repo.toolbar.find")).icon(IconName::Search).small().ghost().tooltip(crate::i18n::keys("mod-shift-f")).action(Command::FindInFiles);
             ui.button("Fetch").icon(IconName::Download).small().ghost().disabled(busy).loading(fetching).tooltip(t!("repo.toolbar.fetch_tooltip")).action(Command::Fetch);
             let pull = if behind > 0 { format!("Pull ↓{behind}") } else { "Pull".into() };
@@ -890,7 +890,7 @@ impl RepoTab {
                 if ai_busy {
                     ui.spinner().size(14);
                 }
-                let b = ui.button(if ai_wait { "AI ●" } else { "AI" }).icon(IconName::Sparkle).small().tooltip(if ai_wait { t!("agent.permission.waiting") } else { t!("repo.toolbar.agent_tooltip") });
+                let b = ui.button(if ai_wait { "AI ●" } else { "AI" }).icon(IconName::Sparkle).small().tooltip(if ai_wait { t!("agent.permission.waiting").to_string() } else { t!("repo.toolbar.agent_tooltip", keys = crate::i18n::keys("mod-4")) });
                 let b = if self.show_agent { b.outline() } else { b.ghost() };
                 b.action(Command::ToggleAgent);
             }

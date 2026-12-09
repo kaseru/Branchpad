@@ -41,7 +41,7 @@
   "agent.missing.title": "{cli} CLI is not installed",
   "agent.model.default": "Default model",
   "agent.model.tooltip": "Model for this session (default: the one in Settings, else the CLI's)",
-  "agent.panel.close": "Hide AI panel (Cmd+4)",
+  "agent.panel.close": "Hide AI panel ({keys})",
   "agent.permission.allow": "Allow",
   "agent.permission.allow_always": "Always allow",
   "agent.permission.allow_always_tooltip": "Allow this tool without asking for the rest of this session",

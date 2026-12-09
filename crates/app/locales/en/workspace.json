@@ -13,5 +13,5 @@
   "workspace.open_failed": "Could not open repository:\n{errors}",
   "workspace.open_folder.label": "Open Folder…",
   "workspace.open_folder.prompt": "Open Folder",
-  "workspace.open_folder.tooltip": "Open Folder (Cmd+O)"
+  "workspace.open_folder.tooltip": "Open Folder ({keys})"
 }

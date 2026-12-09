@@ -295,7 +295,7 @@ impl RepoTab {
         let mut commit = false;
         ui.separator();
         ui.column().w_fill().p(8).gap(8).children(|ui| {
-            let r = ui.textarea(&mut self.commit_msg).multiline(4).placeholder(t!("repo.commit.placeholder")).response();
+            let r = ui.textarea(&mut self.commit_msg).multiline(4).placeholder(t!("repo.commit.placeholder", keys = crate::i18n::keys("mod-enter"))).response();
             // Cmd+Enter: ô nhiều dòng đã chèn dòng mới, commit với chữ đã cắt khoảng trắng.
             if ui.key_pressed_on(&r, Key::Enter) && ui.input().command {
                 commit = true;
@@ -317,7 +317,7 @@ impl RepoTab {
                     .small()
                     .primary()
                     .disabled(busy || nothing || self.commit_msg.trim().is_empty())
-                    .tooltip("Cmd+Enter")
+                    .tooltip(crate::i18n::keys("mod-enter"))
                     .clicked();
             });
         });
@@ -415,7 +415,7 @@ impl RepoTab {
                 // Hiện / ẩn cột lịch sử + chi tiết (mặc định ẩn ở tab Files), như bản GPUI. Thư mục không có
                 // git thì không có lịch sử để hiện.
                 if self.repo.is_git() {
-                    let tip = if center_on { t!("sidebar.files.hide_history") } else { t!("sidebar.files.show_history") };
+                    let tip = if center_on { t!("sidebar.files.hide_history", keys = crate::i18n::keys("mod-alt-h")) } else { t!("sidebar.files.show_history", keys = crate::i18n::keys("mod-alt-h")) };
                     let b = ui.button("").icon(IconName::GitBranch).small().tooltip(tip);
                     toggle_center = if center_on { b.outline() } else { b.ghost() }.clicked();
                 }

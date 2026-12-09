@@ -198,7 +198,7 @@ impl ChatApp {
                 let b = ui.button("").icon(IconName::History).small().tooltip(t!("agent.history.tooltip"));
                 history = if self.show_history { b.outline() } else { b.ghost() }.clicked();
                 add = ui.button("").icon(IconName::Plus).small().ghost().tooltip(t!("agent.session.new_tooltip")).clicked();
-                if ui.button("").icon(IconName::PanelRight).small().ghost().tooltip(t!("agent.panel.close")).clicked() {
+                if ui.button("").icon(IconName::PanelRight).small().ghost().tooltip(t!("agent.panel.close", keys = crate::i18n::keys("mod-4"))).clicked() {
                     self.close_requested = true;
                 }
             });

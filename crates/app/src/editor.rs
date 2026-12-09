@@ -733,7 +733,7 @@ impl RepoTab {
                 if ai_busy {
                     ui.spinner().size(14);
                 }
-                let b = ui.button(if ai_wait { "AI ●" } else { "AI" }).icon(IconName::Sparkle).small().tooltip(if ai_wait { t!("agent.permission.waiting") } else { t!("repo.toolbar.agent_tooltip") });
+                let b = ui.button(if ai_wait { "AI ●" } else { "AI" }).icon(IconName::Sparkle).small().tooltip(if ai_wait { t!("agent.permission.waiting").to_string() } else { t!("repo.toolbar.agent_tooltip", keys = crate::i18n::keys("mod-4")) });
                 let b = if agent_on { b.outline() } else { b.ghost() };
                 b.action(crate::Command::ToggleAgent);
                 ui.button("").icon(IconName::PanelRight).small().ghost().tooltip(t!("editor.hide_tooltip", keys = crate::i18n::keys("mod-alt-b"))).action(crate::Command::ToggleEditor);
@@ -769,7 +769,7 @@ impl RepoTab {
         if ed.tabs.is_empty() {
             ui.column().fill().items_center().justify_center().gap(6).children(|ui| {
                 ui.text(t!("editor.empty.open_hint")).muted().text_size(style::SM);
-                ui.text(t!("editor.empty.quick_open_hint")).muted().text_size(style::XS);
+                ui.text(t!("editor.empty.quick_open_hint", keys = crate::i18n::keys("mod-p"))).muted().text_size(style::XS);
             });
             return;
         }

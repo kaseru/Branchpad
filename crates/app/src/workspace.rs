@@ -501,7 +501,7 @@ impl Workspace {
                         close = Some(i);
                     }
                 }
-                ui.button("").icon(IconName::Plus).small().ghost().tooltip(t!("workspace.open_folder.tooltip")).action(Command::OpenFolder);
+                ui.button("").icon(IconName::Plus).small().ghost().tooltip(t!("workspace.open_folder.tooltip", keys = crate::i18n::keys("mod-o"))).action(Command::OpenFolder);
             });
             ui.row().w(8).children(|_| {});
             ui.button("").icon(IconName::Settings).small().ghost().tooltip(t!("settings.open_tooltip", keys = crate::i18n::keys("mod-,"))).action(Command::OpenSettings);

@@ -635,13 +635,14 @@ impl ChatApp {
             self.drop_hover = hover;
             ui.request_repaint();
         }
-        // Ảnh kéo từ Finder thả vào panel (cả khi AI đang chạy: gửi kèm tin nhắn xếp hàng).
+        // File kéo từ Finder / trình quản lý file thả vào panel: ảnh đính kèm (cả khi AI đang chạy: gửi kèm tin nhắn
+        // xếp hàng), file khác thành `@đường/dẫn` trong ô soạn như kéo từ cây file.
         let dropped = ui.dropped_files().to_vec();
         if !dropped.is_empty() {
             let r = self.panel_rect;
             let over = ui.input().pointer.is_none_or(|(x, y)| x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h);
             if over {
-                self.attach(dropped);
+                self.drop_paths(dropped);
             }
         }
     }
@@ -920,7 +921,7 @@ mod tests {
 
     /// Kéo thả ảnh vào panel: nhận ảnh, file khác thì báo; gửi kèm theo định dạng bản GPUI.
     #[test]
-    fn dropping_images_attaches_them() {
+    fn dropping_files_attaches_images_and_mentions_others() {
         let dir = std::env::temp_dir().join(format!("bp-img-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let png = dir.join("shot.png");
@@ -938,7 +939,8 @@ mod tests {
         ctx.input.dropped.clear();
         ctx.frame(&mut target, &mut app);
         assert_eq!(app.0.images, vec![png.clone()]);
-        assert!(app.0.image_error.is_some(), "non-image reported");
+        assert!(app.0.image_error.is_none(), "non-image is not an error");
+        assert_eq!(app.0.input, "@note.txt ", "non-image becomes a mention");
         let joined = session::join_images("xem", &app.0.images);
         assert_eq!(session::split_images(&joined).1, vec![png]);
         let _ = std::fs::remove_dir_all(&dir);

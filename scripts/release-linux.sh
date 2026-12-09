@@ -1,8 +1,9 @@
 #!/bin/bash
-# Build bản release cho Linux rồi đóng gói thành file nén (binary + file .desktop + icon).
+# Build bản release cho Linux, đóng gói thành file nén (binary + file .desktop + icon)
+# rồi cài cho người dùng hiện tại (~/.local).
 #
-#   scripts/release-linux.sh            # chỉ đóng gói: target/release/bundle/branchpad-linux-<arch>.tar.gz
-#   scripts/release-linux.sh --install  # đóng gói rồi cài cho người dùng hiện tại (~/.local)
+#   scripts/release-linux.sh               # build + đóng gói + cài vào ~/.local
+#   scripts/release-linux.sh --no-install  # chỉ build + đóng gói: target/release/bundle/branchpad-linux-<arch>.tar.gz
 #
 # Gói hệ thống cần để build (Ubuntu): pkg-config libwayland-dev libxkbcommon-dev (xem README).
 set -euo pipefail
@@ -21,7 +22,7 @@ cp assets/icon/icon.png "$dir/branchpad.png"
 tar -C "$out" -czf "$dir.tar.gz" "branchpad-linux-$arch"
 echo "đã đóng gói: $dir.tar.gz"
 
-if [[ "${1:-}" == "--install" ]]; then
+if [[ "${1:-}" != "--no-install" ]]; then
     bin="$HOME/.local/bin"
     apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
     icons="${XDG_DATA_HOME:-$HOME/.local/share}/icons"

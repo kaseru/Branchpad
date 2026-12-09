@@ -37,8 +37,8 @@ Cần Rust stable và vài gói hệ thống (Ubuntu 24.04, chạy được cả
 ```sh
 sudo apt install build-essential pkg-config libwayland-dev libxkbcommon-dev git
 cargo run -p branchpad -- .                      # chạy thử, mở repo hiện tại
-scripts/release-linux.sh                         # build release, đóng gói target/release/bundle/branchpad-linux-<arch>.tar.gz
-scripts/release-linux.sh --install               # đóng gói rồi cài vào ~/.local (lệnh `branchpad`, mục trong danh sách ứng dụng)
+scripts/release-linux.sh                         # build release, đóng gói rồi cài vào ~/.local (lệnh `branchpad`, mục trong danh sách ứng dụng)
+scripts/release-linux.sh --no-install            # chỉ đóng gói target/release/bundle/branchpad-linux-<arch>.tar.gz
 ```
 
 Trên Linux phím Cmd ở bảng dưới là Ctrl. Log panic: `~/.local/state/branchpad/panic.log`.

@@ -497,10 +497,11 @@ fn editor(ui: &mut Ui<'_>, s: &mut Settings, ch: &mut Changes) {
         // Font chữ đều (bản GPUI `settings_view.rs:585`).
         setting_row(ui, t!("settings.section.mono_font"), t!("settings.mono_font_desc"), |ui| {
             let mut k = style::MONO_FONTS.iter().position(|(v, _)| *v == s.mono_font).unwrap_or(0);
+            let cur = k;
             let changed = ui.segmented(&mut k).small().children(|g| {
-                // SF Mono chỉ có trên macOS.
+                // SF Mono chỉ có trên macOS (vẫn hiện nếu đang chọn).
                 for (i, (v, label)) in style::MONO_FONTS.iter().enumerate() {
-                    if *v == "SF Mono" && !cfg!(target_os = "macos") && i != k {
+                    if *v == "SF Mono" && !cfg!(target_os = "macos") && i != cur {
                         continue;
                     }
                     g.item(i, *label);

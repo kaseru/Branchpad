@@ -342,6 +342,18 @@ pub fn delete(path: &Path) -> io::Result<()> {
     trash::delete(path).map_err(|e| io::Error::other(e.to_string()))
 }
 
+/// Mở link (http/https/mailto) bằng ứng dụng mặc định của hệ thống, không chờ.
+pub fn open_url(url: &str) -> io::Result<()> {
+    let mut cmd = if cfg!(target_os = "macos") {
+        Command::new("open")
+    } else if cfg!(target_os = "windows") {
+        Command::new("explorer")
+    } else {
+        Command::new("xdg-open")
+    };
+    cmd.arg(url).spawn().map(|_| ())
+}
+
 /// Mở Finder / Explorer / trình quản lý file và chọn file.
 pub fn reveal_in_finder(path: &Path) -> io::Result<()> {
     #[cfg(target_os = "windows")]

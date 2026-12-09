@@ -25,6 +25,7 @@
   "sidebar.file_menu.new_folder": "New folder…",
   "sidebar.file_menu.open_editor": "Open in editor",
   "sidebar.file_menu.reveal": "Reveal in Finder",
+  "sidebar.file_menu.reveal_files": "Show in Files",
   "sidebar.tab.search": "Search",
   "sidebar.files.search": "Search files…",
   "sidebar.files.folder": "Folder",

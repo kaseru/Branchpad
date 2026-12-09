@@ -875,7 +875,7 @@ impl RepoTab {
     /// markdown, bỏ `#đoạn`) mở trong trình soạn.
     fn open_preview_link(&mut self, target: &str, from: &Path) {
         if ["http://", "https://", "mailto:"].iter().any(|p| target.starts_with(p)) {
-            if let Err(e) = std::process::Command::new("open").arg(target).spawn() {
+            if let Err(e) = branchpad_core::file_tree::open_url(target) {
                 self.message = Some((e.to_string(), crate::repo::MsgKind::Error));
             }
             return;

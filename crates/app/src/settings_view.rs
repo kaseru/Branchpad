@@ -308,7 +308,8 @@ impl SettingsView {
                     typed |= ui.text_input(&mut self.models[i]).placeholder(t!("settings.agent.model_placeholder")).small().w_fill().changed();
                 });
             });
-            if kind == CliKind::Claude {
+            // Token chỉ lưu được vào Keychain của macOS; nơi khác CLI dùng đăng nhập sẵn của nó.
+            if kind == CliKind::Claude && cfg!(target_os = "macos") {
                 self.token(ui, p);
             }
         });
@@ -497,7 +498,11 @@ fn editor(ui: &mut Ui<'_>, s: &mut Settings, ch: &mut Changes) {
         setting_row(ui, t!("settings.section.mono_font"), t!("settings.mono_font_desc"), |ui| {
             let mut k = style::MONO_FONTS.iter().position(|(v, _)| *v == s.mono_font).unwrap_or(0);
             let changed = ui.segmented(&mut k).small().children(|g| {
-                for (i, (_, label)) in style::MONO_FONTS.iter().enumerate() {
+                // SF Mono chỉ có trên macOS.
+                for (i, (v, label)) in style::MONO_FONTS.iter().enumerate() {
+                    if *v == "SF Mono" && !cfg!(target_os = "macos") && i != k {
+                        continue;
+                    }
                     g.item(i, *label);
                 }
             });

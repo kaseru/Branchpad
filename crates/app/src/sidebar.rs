@@ -22,6 +22,11 @@ pub fn split_path(path: &str) -> (&str, &str) {
 }
 
 /// Phím tắt hiện cạnh mục menu (chỉ để xem, phím thật xử lý ở nơi khác).
+/// "Reveal in Finder" trên macOS, "Show in Files" nơi khác.
+fn reveal_label() -> &'static str {
+    if cfg!(target_os = "macos") { t!("sidebar.file_menu.reveal") } else { t!("sidebar.file_menu.reveal_files") }
+}
+
 fn hint(keys: &str) -> Shortcut {
     Shortcut::parse(keys).unwrap_or_else(|| panic!("phím tắt sai: {keys}"))
 }
@@ -496,7 +501,7 @@ impl RepoTab {
                     menu = Some((e.path.clone(), e.is_dir, "trash"));
                 }
                 ui.menu_separator();
-                if ui.menu_item(t!("sidebar.file_menu.reveal")).clicked() {
+                if ui.menu_item(reveal_label()).clicked() {
                     menu = Some((e.path.clone(), e.is_dir, "reveal"));
                 }
                 if ui.menu_item(t!("sidebar.file_menu.copy_path")).clicked() {
@@ -1142,7 +1147,7 @@ fn file_row(
             (t!("sidebar.menu.rename"), "rename", None),
             (t!("sidebar.file_menu.delete"), "trash", Some("mod-backspace")),
             ("-", "", None),
-            (t!("sidebar.file_menu.reveal"), "reveal", Some("mod-alt-r")),
+            (reveal_label(), "reveal", Some("mod-alt-r")),
             (t!("sidebar.file_menu.copy_path"), "copy", Some("mod-alt-c")),
             (t!("sidebar.file_menu.open_editor"), "open", Some("mod-o")),
             (t!("sidebar.file_menu.history"), "history", None),

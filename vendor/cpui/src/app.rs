@@ -1058,6 +1058,10 @@ pub fn run(options: Options, app: impl App) -> Result<(), Error> {
     let event_loop = builder.build().map_err(|e| Error(e.to_string()))?;
     // [Branchpad] Trước khi vòng sự kiện chạy, để nhận cả file mở app (Open With / thả lên icon Dock).
     let proxy = event_loop.create_proxy();
+    let wake = proxy.clone();
+    crate::native::set_open_files_waker(move || {
+        let _ = wake.send_event(runner::Event::Wake);
+    });
     crate::platform::handle_open_files(move || {
         let _ = proxy.send_event(runner::Event::Wake);
     });

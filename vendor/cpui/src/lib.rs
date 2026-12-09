@@ -165,7 +165,7 @@ pub use input::{CursorIcon, Input, Key, KeyCode, Mods, Pinch, Shortcut};
 pub use layout::{Place, Side};
 pub use locale::{Locale, preferred_languages};
 pub use motion::{Easing, Motion};
-pub use native::{NativeItem, NativeMenu, set_menu_bar, take_opened_files};
+pub use native::{NativeItem, NativeMenu, open_files, set_menu_bar, take_opened_files};
 
 /// Looks up a message of the installed [translations](i18n::Translations) in the current
 /// language, with arguments as `name = value`. The result displays as the translated text, so

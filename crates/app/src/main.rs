@@ -20,6 +20,8 @@ mod repo;
 mod search;
 mod settings_view;
 mod sidebar;
+#[cfg(target_os = "linux")]
+mod single_instance;
 mod style;
 mod widgets;
 mod workspace;
@@ -284,9 +286,24 @@ fn main() -> Result<(), cpui::Error> {
             _ => paths.push(PathBuf::from(a)),
         }
     }
+    // Đường dẫn tuyệt đối: tiến trình nhận (đang chạy hoặc tách khỏi terminal) có thư mục hiện tại khác.
+    let paths: Vec<PathBuf> = paths.into_iter().map(|p| std::path::absolute(&p).unwrap_or(p)).collect();
+    // Linux: app đang chạy thì gửi đường dẫn sang cho nó rồi thoát, không mở cửa sổ thứ hai.
+    #[cfg(target_os = "linux")]
+    if snap.is_none() && single_instance::forward(&paths) {
+        return Ok(());
+    }
     if snap.is_none() && detach_from_terminal(&all) {
         return Ok(());
     }
+    #[cfg(target_os = "linux")]
+    if snap.is_none() {
+        single_instance::listen();
+    }
+    // Thư mục mở thành tab repo; file mở trong trình soạn (của repo chứa nó, không thì repo đang chọn) như
+    // file hệ điều hành gửi tới, để repo của lần trước vẫn được mở lại.
+    let (paths, files): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| !p.is_file());
+    cpui::open_files(files);
     // Cài đặt riêng của bản CPUI nếu đã có, không thì đọc của bản GPUI (lần đầu chạy).
     let settings = branchpad_core::Settings::load_named(workspace::SETTINGS_FILE).unwrap_or_else(branchpad_core::Settings::load);
     // Như bản GPUI: "Limit to 60 FPS" (mặc định bật). Màn 120–175 Hz khi cuộn vẽ gấp 2–3 lần mà mắt gần như

@@ -2,7 +2,7 @@
 //! Dock, `open -a`). Bản gốc không có: winit chỉ dựng menu app mặc định và không nhận `application:openURLs:`.
 
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use crate::input::Shortcut;
 
@@ -34,6 +34,8 @@ pub enum NativeItem {
 
 static MENUS: Mutex<Vec<NativeMenu>> = Mutex::new(Vec::new());
 static OPENED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+/// Đánh thức vòng sự kiện khi có file mới (đặt trong [`run`](crate::run)).
+static WAKE: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 
 /// Đặt thanh menu (macOS; nơi khác bỏ qua). Gọi trước [`run`](crate::run).
 ///
@@ -56,7 +58,20 @@ pub fn take_opened_files() -> Vec<PathBuf> {
     OPENED.lock().map(|mut o| std::mem::take(&mut *o)).unwrap_or_default()
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+/// Gửi file tới app như hệ điều hành gửi (vd. Linux: tiến trình `branchpad file` thứ hai chuyển file sang
+/// tiến trình đang chạy): vào hàng chờ của [`take_opened_files`] rồi đánh thức app. Gọi được từ luồng bất kỳ,
+/// cả trước [`run`](crate::run) (khung đầu sẽ nhận).
+pub fn open_files(paths: impl IntoIterator<Item = PathBuf>) {
+    push_opened_files(paths);
+    if let Some(wake) = WAKE.get() {
+        wake();
+    }
+}
+
+pub(crate) fn set_open_files_waker(wake: impl Fn() + Send + Sync + 'static) {
+    let _ = WAKE.set(Box::new(wake));
+}
+
 pub(crate) fn push_opened_files(paths: impl IntoIterator<Item = PathBuf>) {
     if let Ok(mut o) = OPENED.lock() {
         o.extend(paths);

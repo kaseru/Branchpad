@@ -209,10 +209,19 @@ impl Detail {
         }
     }
 
+    /// Đọc lại diff file đang làm (file đổi trên đĩa, AI đang sửa…). Diff không đổi thì giữ nguyên khung; đổi thì
+    /// khung mới nhận bề rộng của khung cũ, không thì khung hình đầu vẽ dòng dài chưa xuống dòng rồi khung sau mới
+    /// xuống dòng: khung diff nháy mỗi lần AI ghi file.
     pub fn refresh_working(&mut self, repo: &Repo) {
-        if let Some((path, side)) = self.working_key() {
-            *self = Detail::working(repo, path, side);
+        let Some((path, side)) = self.working_key() else { return };
+        let fresh = Detail::working(repo, path, side);
+        if let (Detail::Working { diffs: old, diff: old_view, .. }, Detail::Working { diffs: new, diff: new_view, .. }) = (&*self, &fresh) {
+            if old == new {
+                return;
+            }
+            new_view.width.set(old_view.width.get());
         }
+        *self = fresh;
     }
 }
 

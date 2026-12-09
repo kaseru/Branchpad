@@ -219,7 +219,7 @@ impl Workspace {
                 match branchpad_core::git::Repo::open(&parent) {
                     Ok(repo) => self.open(ui, repo.workdir().to_path_buf()),
                     // Chưa có tab nào để mở file vào: mở thư mục chứa nó như thư mục thường.
-                    Err(_) if self.tabs.is_empty() => self.open(ui, parent),
+                    Err(_) if self.tabs.is_empty() && self.loading.is_empty() => self.open(ui, parent),
                     Err(_) => {}
                 }
             }
@@ -677,7 +677,12 @@ impl App for Workspace {
                 t.agent_w = w;
             }
         }
-        // File / thư mục macOS gửi tới (Open With, thả lên icon Dock, `open -a Branchpad path`), bản GPUI `main.rs:95`.
+        // File / thư mục hệ điều hành gửi tới (macOS: Open With, thả lên icon Dock, `open -a Branchpad path`, bản GPUI
+        // `main.rs:95`; Linux: tiến trình `branchpad path` mở sau, xem `single_instance`).
+        #[cfg(target_os = "linux")]
+        if crate::single_instance::take_focus_request() {
+            ui.focus_window();
+        }
         let opened = cpui::take_opened_files();
         if !opened.is_empty() {
             self.open_dropped(ui, &opened);

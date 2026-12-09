@@ -727,7 +727,7 @@ impl RepoTab {
             ui.row().h(32).px(4).gap(2).items_center().children(|ui| {
                 // Xem trước markdown (bản GPUI `editor.rs:1293`).
                 if let Some((on, _)) = md {
-                    toggle_preview |= ui.button(t!("editor.preview")).icon(if on { IconName::Eye } else { IconName::EyeOff }).small().ghost().tooltip("⌘⇧V").clicked();
+                    toggle_preview |= ui.button(t!("editor.preview")).icon(if on { IconName::Eye } else { IconName::EyeOff }).small().ghost().tooltip(crate::i18n::keys("mod-shift-v")).clicked();
                 }
                 // AI đang chạy: vòng xoay động cạnh nút (bản GPUI hiện vòng xoay trên thanh tab trình soạn).
                 if ai_busy {
@@ -736,7 +736,7 @@ impl RepoTab {
                 let b = ui.button(if ai_wait { "AI ●" } else { "AI" }).icon(IconName::Sparkle).small().tooltip(if ai_wait { t!("agent.permission.waiting") } else { t!("repo.toolbar.agent_tooltip") });
                 let b = if agent_on { b.outline() } else { b.ghost() };
                 b.action(crate::Command::ToggleAgent);
-                ui.button("").icon(IconName::PanelRight).small().ghost().tooltip(t!("editor.hide_tooltip")).action(crate::Command::ToggleEditor);
+                ui.button("").icon(IconName::PanelRight).small().ghost().tooltip(t!("editor.hide_tooltip", keys = crate::i18n::keys("mod-alt-b"))).action(crate::Command::ToggleEditor);
             });
         });
         ui.separator();

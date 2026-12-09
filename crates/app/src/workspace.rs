@@ -504,7 +504,7 @@ impl Workspace {
                 ui.button("").icon(IconName::Plus).small().ghost().tooltip(t!("workspace.open_folder.tooltip")).action(Command::OpenFolder);
             });
             ui.row().w(8).children(|_| {});
-            ui.button("").icon(IconName::Settings).small().ghost().tooltip(t!("settings.open_tooltip")).action(Command::OpenSettings);
+            ui.button("").icon(IconName::Settings).small().ghost().tooltip(t!("settings.open_tooltip", keys = crate::i18n::keys("mod-,"))).action(Command::OpenSettings);
         });
         if reveal && !self.tabs.is_empty() {
             self.revealed_tab = Some((self.active, self.tabs.len()));
@@ -596,9 +596,9 @@ impl Workspace {
             });
             // Gợi ý phím tắt (bản GPUI `workspace.rs:1100`).
             ui.row().p(12).gap(16).items_center().rounded_lg().bg(p.card).border(1, p.border).children(|ui| {
-                for (key, label) in [("⌘O", t!("actions.file.open_folder")), ("⌘P", t!("actions.file.quick_open")), ("⌘,", t!("actions.app.settings"))] {
+                for (key, label) in [("mod-o", t!("actions.file.open_folder")), ("mod-p", t!("actions.file.quick_open")), ("mod-,", t!("actions.app.settings"))] {
                     ui.row().gap(6).items_center().children(|ui| {
-                        ui.kbd(key);
+                        ui.kbd(crate::i18n::keys(key));
                         ui.text(label).muted().text_size(XS);
                     });
                 }

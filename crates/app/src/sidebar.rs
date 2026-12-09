@@ -400,7 +400,7 @@ impl RepoTab {
                 pt.rounded(Rect::new(1.0, 1.0, w - 2.0, h - 2.0), 5.0, p.bg);
                 icon_v(pt, IconName::Search, 8.0, h, 14.0, p.muted);
                 text_v(pt, font(), 28.0, h, t!("sidebar.files.search"), p.muted);
-                text_v(pt, font_xs(), w - 28.0, h, "⌘P", p.muted);
+                text_v(pt, font_xs(), w - 28.0, h, &crate::i18n::keys("mod-p"), p.muted);
             });
             quick = r.clicked();
             ui.row().w_fill().gap(2).items_center().children(|ui| {

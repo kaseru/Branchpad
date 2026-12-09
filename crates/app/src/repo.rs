@@ -876,7 +876,7 @@ impl RepoTab {
             });
             ui.spacer();
             ui.button("").icon(IconName::Search).small().ghost().tooltip(t!("repo.toolbar.quick_open_tooltip")).action(Command::QuickOpen);
-            ui.button(t!("repo.toolbar.find")).icon(IconName::Search).small().ghost().tooltip("⌘⇧F").action(Command::FindInFiles);
+            ui.button(t!("repo.toolbar.find")).icon(IconName::Search).small().ghost().tooltip(crate::i18n::keys("mod-shift-f")).action(Command::FindInFiles);
             ui.button("Fetch").icon(IconName::Download).small().ghost().disabled(busy).loading(fetching).tooltip(t!("repo.toolbar.fetch_tooltip")).action(Command::Fetch);
             let pull = if behind > 0 { format!("Pull ↓{behind}") } else { "Pull".into() };
             ui.button(pull).icon(IconName::ArrowDown).small().ghost().disabled(busy).loading(pulling).action(Command::Pull);

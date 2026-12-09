@@ -16,7 +16,7 @@
   "editor.preview": "Preview",
   "editor.read_only": "read-only",
   "editor.compare.identical": "The two files are identical",
-  "editor.hide_tooltip": "Hide the editor (⌘⌥B); opening a file shows it again",
+  "editor.hide_tooltip": "Hide the editor ({keys}); opening a file shows it again",
   "editor.find.placeholder": "Find",
   "editor.find.replace_placeholder": "Replace",
   "editor.find.replace": "Replace",

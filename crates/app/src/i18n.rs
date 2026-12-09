@@ -100,6 +100,11 @@ pub fn todo_action_label(action: branchpad_core::git::TodoAction) -> &'static st
     }
 }
 
+/// Chữ hiện một phím tắt theo hệ điều hành: `mod-p` thành `⌘P` trên macOS, `Ctrl+P` nơi khác.
+pub fn keys(spec: &str) -> String {
+    cpui::Shortcut::parse(spec).unwrap_or_else(|| panic!("phím tắt sai: {spec}")).to_string()
+}
+
 /// "3 min ago" in the active language.
 pub fn relative_time(unix: i64, now: i64) -> String {
     use branchpad_core::{relative_time_parts, RelativeUnit};

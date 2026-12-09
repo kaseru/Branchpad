@@ -522,7 +522,7 @@ impl RepoTab {
             ui.column().w_fill().gap(8).children(|ui| {
                 ui.row().gap(8).items_center().children(|ui| {
                     ui.icon(IconName::File).size(16).text_color(p.primary);
-                    ui.text("QUICK OPEN FILE (⌘P)").text_size(XS).font_bold().text_color(p.primary);
+                    ui.text(format_args!("QUICK OPEN FILE ({})", crate::i18n::keys("mod-p"))).text_size(XS).font_bold().text_color(p.primary);
                 });
                 let r = ui.text_input(&mut query).w_fill().placeholder(t!("overlay.quick_open.placeholder")).icon(IconName::Search).autofocus().response();
                 enter = r.submitted();

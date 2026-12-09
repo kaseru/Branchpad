@@ -790,6 +790,10 @@ impl CodeView {
         let shift = ui.input().shift;
         let cmd = ui.input().command;
         let alt = ui.input().shortcuts.iter().any(|s| s.mods.alt);
+        // Phím kiểu macOS (Cmd+⌫ xoá tới đầu dòng, Ctrl+A/E/K/D/H như ô nhập của macOS) chỉ có trên macOS; nơi khác
+        // Ctrl là phím lệnh (Ctrl+A chọn hết…) và Ctrl+⌫ / Ctrl+Delete xoá theo từ.
+        let mac = cfg!(target_os = "macos");
+        let word = if mac { alt } else { cmd };
         let k = |ui: &Ui<'_>, key: Key| ui.key_pressed_on(area, key);
         let before = (self.buf.cur, self.buf.version);
         // Chữ gõ / dán / bộ gõ.
@@ -855,10 +859,10 @@ impl CodeView {
             if cmd { self.buf.doc_end(shift) } else { self.buf.end(shift) }
         }
         // Phím kiểu ô nhập của macOS: Ctrl+A / Ctrl+E đầu / cuối dòng.
-        if sc(ui, "ctrl-a") || sc(ui, "ctrl-shift-a") {
+        if mac && (sc(ui, "ctrl-a") || sc(ui, "ctrl-shift-a")) {
             self.buf.set_cursor(self.buf.line_start(), shift);
         }
-        if sc(ui, "ctrl-e") || sc(ui, "ctrl-shift-e") {
+        if mac && (sc(ui, "ctrl-e") || sc(ui, "ctrl-shift-e")) {
             self.buf.set_cursor(self.buf.line_end(), shift);
         }
         if k(ui, Key::SelectAll) {
@@ -868,21 +872,21 @@ impl CodeView {
             self.copy_cut(ui, k(ui, Key::Cut));
         }
         if !ro {
-            // Cmd+⌫ / Cmd+Delete: xoá tới đầu / cuối dòng; ⌥ xoá theo từ.
+            // macOS: Cmd+⌫ / Cmd+Delete xoá tới đầu / cuối dòng, ⌥ xoá theo từ. Nơi khác: Ctrl xoá theo từ.
             if k(ui, Key::Backspace) {
-                if cmd { self.buf.delete_to(self.buf.line_start(), false) } else { self.buf.backspace(alt) }
+                if mac && cmd { self.buf.delete_to(self.buf.line_start(), false) } else { self.buf.backspace(word) }
             }
             if k(ui, Key::Delete) {
-                if cmd { self.buf.delete_to(self.buf.line_end(), true) } else { self.buf.delete_forward(alt) }
+                if mac && cmd { self.buf.delete_to(self.buf.line_end(), true) } else { self.buf.delete_forward(word) }
             }
             // Ctrl+K xoá tới cuối dòng, Ctrl+D / Ctrl+H xoá ký tự sau / trước (như ô nhập của macOS).
-            if sc(ui, "ctrl-k") {
+            if mac && sc(ui, "ctrl-k") {
                 self.buf.delete_to(self.buf.line_end(), true);
             }
-            if sc(ui, "ctrl-d") {
+            if mac && sc(ui, "ctrl-d") {
                 self.buf.delete_forward(false);
             }
-            if sc(ui, "ctrl-h") {
+            if mac && sc(ui, "ctrl-h") {
                 self.buf.backspace(false);
             }
             if k(ui, Key::Enter) {
@@ -1251,19 +1255,20 @@ mod tests {
         ctx.input.keys.clear();
         assert_eq!(app.0.buf.lines.len(), 1);
         assert!(app.0.spans.first().is_some_and(|s| !s.is_empty()), "rust highlighting");
-        // Cmd+⌫ xoá tới đầu dòng, Ctrl+K tới cuối dòng.
-        app.0.buf.set_cursor(Pos::new(0, 3), false);
+        // macOS: Cmd+⌫ xoá tới đầu dòng, Ctrl+K tới cuối dòng. Nơi khác: Ctrl+⌫ xoá một từ, Ctrl+K không xoá.
+        app.0.buf.set_cursor(Pos::new(0, 7), false);
         ctx.input.command = true;
         ctx.input.keys = vec![Key::Backspace];
         ctx.frame(&mut target, &mut app);
         ctx.input.command = false;
         ctx.input.keys.clear();
-        assert_eq!(app.0.buf.lines[0], "main() {xin chào}");
-        app.0.buf.set_cursor(Pos::new(0, 4), false);
+        let mac = cfg!(target_os = "macos");
+        assert_eq!(app.0.buf.lines[0], if mac { "() {xin chào}" } else { "fn () {xin chào}" });
+        app.0.buf.set_cursor(Pos::new(0, 2), false);
         ctx.input.shortcuts = vec![Shortcut::parse("ctrl-k").unwrap()];
         ctx.frame(&mut target, &mut app);
         ctx.input.shortcuts.clear();
-        assert_eq!(app.0.buf.lines[0], "main");
+        assert_eq!(app.0.buf.lines[0], if mac { "()" } else { "fn () {xin chào}" });
     }
 
     /// File nén một dòng vài MB (chữ có dấu, không ngắt được nhiều): gập dòng một lượt, không treo; tô màu tắt.

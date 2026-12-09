@@ -69,7 +69,7 @@
   "settings.agent.token_saved": "Saved in Keychain",
   "settings.agent.token_none": "Not set",
   "settings.agent.token_hint": "Stored securely in macOS Keychain, never in config files.",
-  "settings.open_tooltip": "Settings (⌘,)",
+  "settings.open_tooltip": "Settings ({keys})",
   "settings.auto_save_desc": "Automatically save files 1 second after you stop typing",
   "settings.agent.binary_path": "Binary Path",
   "settings.agent.model": "Default Model"

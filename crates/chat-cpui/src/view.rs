@@ -465,11 +465,11 @@ impl ChatApp {
         let running = self.sessions[i].is_running();
         let can_resume = self.sessions[i].cli_session.is_some();
         let (send_label, hint) = if running {
-            (t!("agent.button.queue"), t!("agent.composer.hint_running"))
+            (t!("agent.button.queue"), t!("agent.composer.hint_running", enter = crate::i18n::keys("enter"), newline = crate::i18n::keys("shift-enter")))
         } else if can_resume {
-            (t!("agent.button.continue"), t!("agent.composer.hint_continue"))
+            (t!("agent.button.continue"), t!("agent.composer.hint_continue", enter = crate::i18n::keys("enter"), newline = crate::i18n::keys("shift-enter")))
         } else {
-            (t!("agent.button.run"), t!("agent.composer.hint"))
+            (t!("agent.button.run"), t!("agent.composer.hint", enter = crate::i18n::keys("enter"), newline = crate::i18n::keys("shift-enter")))
         };
         let mut send = false;
         let mut stop = false;
@@ -678,7 +678,7 @@ impl ChatApp {
                     let missing = self.detect.is_some() || self.binary(kind).is_none();
                     let empty = (self.input.trim().is_empty() && self.images.is_empty() && self.quotes.is_empty() && !paused) || missing;
                     let buttons = |ui: &mut Ui<'_>, send: &mut bool, stop: &mut bool| {
-                        ui.text(hint).text_size(XS).muted().truncate().text_align(cpui::Align::End).w_fill();
+                        ui.text(&hint).text_size(XS).muted().truncate().text_align(cpui::Align::End).w_fill();
                         if running {
                             *stop = ui.button(t!("agent.button.stop")).icon(IconName::Close).small().danger().clicked();
                         }
@@ -687,7 +687,7 @@ impl ChatApp {
                     };
                     let mut attach = false;
                     let pickers = |this: &mut Self, ui: &mut Ui<'_>, attach: &mut bool| {
-                        *attach = ui.button("").icon(IconName::FileImage).small().ghost().tooltip(t!("agent.images.attach_tooltip")).clicked();
+                        *attach = ui.button("").icon(IconName::FileImage).small().ghost().tooltip(t!("agent.images.attach_tooltip", paste = crate::i18n::keys("mod-v"))).clicked();
                         this.model_picker(ui, &c, kind, &models);
                         this.effort_picker(ui, kind);
                     };

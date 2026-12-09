@@ -66,6 +66,8 @@ pub struct Workspace {
     pending_files: Vec<PathBuf>,
     /// Tab repo đang có tab khác kéo qua (vẽ vạch chỗ thả), theo khung trước.
     tab_drop_hint: Option<usize>,
+    /// Nút cửa sổ (Linux) đang trỏ chuột ở khung trước.
+    title_hover: Option<crate::title_buttons::TitleButton>,
 }
 
 impl Workspace {
@@ -98,6 +100,7 @@ impl Workspace {
             loaded_rx,
             pending_files: Vec::new(),
             tab_drop_hint: None,
+            title_hover: None,
         }
     }
 
@@ -415,7 +418,18 @@ impl Workspace {
     fn tab_bar(&mut self, ui: &mut Ui<'_>) {
         let p = style::pal(ui);
         let left = ui.title_bar_insets().left;
-        let inset = if cfg!(target_os = "macos") { left.max(78.0) } else { left.max(12.0) };
+        // Linux: nút cửa sổ tự vẽ như Chrome, đặt theo phía trong cài đặt hệ thống.
+        let buttons = crate::title_buttons::layout();
+        let inset = if cfg!(target_os = "macos") {
+            left.max(78.0)
+        } else if buttons.left.is_empty() {
+            left.max(12.0)
+        } else {
+            4.0
+        };
+        let right_pad = if buttons.right.is_empty() { 12.0 } else { 4.0 };
+        let mut hover = self.title_hover;
+        let mut pressed = None;
         let mut select = None;
         let mut close = None;
         let mut moved = None;
@@ -430,7 +444,11 @@ impl Workspace {
         // trackpad); tab đang chọn nổi hơn: vạch màu nhấn trên đầu, nền sáng hơn, chữ to và đậm hơn.
         let reveal = self.revealed_tab != Some((self.active, self.tabs.len()));
         let mut measured: Vec<((String, bool), f32)> = Vec::new();
-        ui.row().w_fill().h(BAR_H).pl(inset).pr(12).items_center().bg(p.tab_bar).drag_window().children(|ui| {
+        ui.row().w_fill().h(BAR_H).pl(inset).pr(right_pad).items_center().bg(p.tab_bar).drag_window().children(|ui| {
+            if !buttons.left.is_empty() {
+                pressed = crate::title_buttons::row(ui, &buttons.left, &mut hover);
+                ui.row().w(6).children(|_| {});
+            }
             // Nút Cài đặt nằm ngoài dải cuộn nên luôn hiện đủ ở mép phải (không bị góc bo cửa sổ cắt).
             ui.scroll().flex_row().w_fill().h(BAR_H).items_center().drag_window().children(|ui| {
                 for (i, tab) in self.tabs.iter().enumerate() {
@@ -505,7 +523,23 @@ impl Workspace {
             });
             ui.row().w(8).children(|_| {});
             ui.button("").icon(IconName::Settings).small().ghost().tooltip(t!("settings.open_tooltip", keys = crate::i18n::keys("mod-,"))).action(Command::OpenSettings);
+            if !buttons.right.is_empty() {
+                ui.row().w(6).children(|_| {});
+                pressed = pressed.or(crate::title_buttons::row(ui, &buttons.right, &mut hover));
+            }
         });
+        self.title_hover = hover;
+        match pressed {
+            Some(crate::title_buttons::TitleButton::Close) => {
+                // Như nút đóng của hệ thống: AI còn chạy thì hỏi trước (`close_requested`).
+                if self.close_requested(cpui::Window::MAIN) {
+                    ui.close_window();
+                }
+            }
+            Some(crate::title_buttons::TitleButton::Minimize) => ui.minimize_window(),
+            Some(crate::title_buttons::TitleButton::Maximize) => ui.set_window_maximized(!ui.window_maximized()),
+            None => {}
+        }
         if reveal && !self.tabs.is_empty() {
             self.revealed_tab = Some((self.active, self.tabs.len()));
         }

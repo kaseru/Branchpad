@@ -13,5 +13,9 @@
   "workspace.open_failed": "Could not open repository:\n{errors}",
   "workspace.open_folder.label": "Open Folder…",
   "workspace.open_folder.prompt": "Open Folder",
-  "workspace.open_folder.tooltip": "Open Folder ({keys})"
+  "workspace.open_folder.tooltip": "Open Folder ({keys})",
+  "workspace.window.close": "Close",
+  "workspace.window.minimize": "Minimize",
+  "workspace.window.maximize": "Maximize",
+  "workspace.window.restore": "Restore"
 }

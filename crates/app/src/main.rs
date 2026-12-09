@@ -23,6 +23,7 @@ mod sidebar;
 #[cfg(target_os = "linux")]
 mod single_instance;
 mod style;
+mod title_buttons;
 mod widgets;
 mod workspace;
 

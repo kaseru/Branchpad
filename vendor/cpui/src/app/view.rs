@@ -26,7 +26,7 @@ use crate::theme::Theme;
 use crate::window::{Attention, Window};
 
 /// Logical pixels per wheel line.
-const LINE_SCROLL: f32 = 40.0;
+pub(crate) const LINE_SCROLL: f32 = 40.0;
 /// Momentum that starts this soon after a finger lifts from a trackpad goes on with its gesture.
 const MOMENTUM_HANDOFF: std::time::Duration = std::time::Duration::from_millis(50);
 

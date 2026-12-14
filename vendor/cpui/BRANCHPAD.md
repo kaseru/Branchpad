@@ -50,4 +50,8 @@ Bản gốc: crate `cpui` 0.1.4 trên crates.io, dùng qua `[patch.crates-io]` t
   từ 124–166% xuống 1–4% cửa sổ, CPU từ 30–36% xuống 18–21% một nhân; ảnh sau khi cuộn trùng từng điểm ảnh với
   ảnh vẽ lại cả khung (màn 1× và 2×).
 
+- `src/context/pointer.rs` (`notch_step`) + `src/app/view.rs` (`LINE_SCROLL` công khai trong crate): trên Linux
+  mỗi nấc bánh xe chuột cuộn `viewport^(2/3)` điểm ảnh như GTK (vùng cao 1200 ≈ 113, 400 ≈ 54, 120 ≈ 24; tối thiểu
+  20). Bản gốc cố định 40 mỗi nấc, trình soạn / diff to cuộn chậm hơn hẳn app khác trên GNOME. Trackpad không đổi.
+
 Lên phiên bản cpui mới: bỏ patch nếu bản mới đã có giới hạn frame, không thì chép lại các chỗ `[Branchpad]`.

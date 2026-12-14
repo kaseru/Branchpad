@@ -18,6 +18,19 @@ const DOUBLE_CLICK_DISTANCE: f32 = 4.0;
 const SCROLL_EDGE: f32 = 32.0;
 /// How fast a drag at the very edge of a scroll area scrolls it, in logical pixels per second.
 const SCROLL_SPEED: f32 = 960.0;
+
+/// [Branchpad] How far one wheel notch scrolls an area `viewport` long, in logical pixels.
+/// On Linux it grows with the area like GTK (`viewport^(2/3)`: ~113 for 1200, ~24 for 120),
+/// as a fixed [`LINE_SCROLL`](crate::app::view::LINE_SCROLL) of 40 felt slow next to other
+/// apps on big areas. Elsewhere it stays one line.
+fn notch_step(viewport: f32) -> f32 {
+    let line = crate::app::view::LINE_SCROLL;
+    if cfg!(all(target_os = "linux", not(target_os = "android"))) && viewport > 0.0 {
+        viewport.powf(2.0 / 3.0).max(line / 2.0)
+    } else {
+        line
+    }
+}
 /// Wheel and trackpad scrolls this close together make one gesture, which keeps to one area,
 /// unless [`Input::scroll_began`](crate::Input::scroll_began) tells a new one began.
 const GESTURE: Duration = Duration::from_millis(300);
@@ -247,9 +260,16 @@ impl Context {
             // Only a horizontal area: the vertical wheel scrolls it.
             (dx, dy) = (dy, 0.0);
         }
-        let deltas = [dy, dx];
+        let mut deltas = [dy, dx];
         let targets =
             [0, 1].map(|axis| Some(self.gesture_target(axis, hits[axis]?, deltas[axis], now)));
+        if self.input.scroll_notches && !touch {
+            for axis in 0..2 {
+                if let Some(state) = targets[axis].and_then(|id| self.scroll.get(&id)) {
+                    deltas[axis] *= notch_step(state.viewport) / crate::app::view::LINE_SCROLL;
+                }
+            }
+        }
         let moved = if touch {
             self.drag_axes(targets, (dy, dx))
         } else {

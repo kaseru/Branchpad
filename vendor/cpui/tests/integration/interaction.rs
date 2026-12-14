@@ -413,16 +413,22 @@ fn wheel_notches_glide_and_a_press_stops_them_where_they_are() {
             assert!(frames < 120, "the glide never stopped");
         }
     };
-    // Five notches of 40 px over 20 px rows: part of the way at once, then all of it.
+    // [Branchpad] A notch scrolls 40 px, on Linux `viewport^(2/3)` (the 400 px window here).
+    let step = match cfg!(target_os = "linux") {
+        true => 400f32.powf(2.0 / 3.0),
+        false => 40.0,
+    };
+    let rows = |count: f32| (count * step / 20.0).floor() as usize;
+    // Five notches over 20 px rows: part of the way at once, then all of it.
     assert!(notches(&mut f, 5.0), "frames follow");
-    assert!((1..10).contains(&f.first_row()), "{}", f.first_row());
+    assert!((1..rows(5.0)).contains(&f.first_row()), "{}", f.first_row());
     settle(&mut f);
-    assert_eq!(f.first_row(), 10);
+    assert_eq!(f.first_row(), rows(5.0));
     // Notches the same way while gliding add up.
     notches(&mut f, 5.0);
     notches(&mut f, 5.0);
     settle(&mut f);
-    assert_eq!(f.first_row(), 30);
+    assert_eq!(f.first_row(), rows(15.0));
     // A press stops the glide where it is.
     notches(&mut f, 5.0);
     f.ctx.input.pressed = true;
@@ -431,7 +437,7 @@ fn wheel_notches_glide_and_a_press_stops_them_where_they_are() {
     f.ctx.input.released = true;
     settle(&mut f);
     assert!(
-        pressed_at < 40 && f.first_row() == pressed_at,
+        pressed_at < rows(20.0) && f.first_row() == pressed_at,
         "{pressed_at}"
     );
     // With motion off, a notch scrolls at once.
@@ -441,7 +447,8 @@ fn wheel_notches_glide_and_a_press_stops_them_where_they_are() {
     });
     let before = f.first_row();
     notches(&mut f, 5.0);
-    assert_eq!(f.first_row(), before + 10);
+    let moved = f.first_row() - before;
+    assert!((rows(5.0)..=rows(5.0) + 1).contains(&moved), "{moved}");
 }
 
 #[test]

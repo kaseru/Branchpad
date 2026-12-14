@@ -2,7 +2,7 @@
 
 mod runner;
 mod touch;
-mod view;
+pub(crate) mod view;
 
 use std::sync::Arc;
 

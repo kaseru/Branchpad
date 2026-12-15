@@ -47,6 +47,10 @@ pub struct SessionRecord {
     pub created: i64,
     pub updated: i64,
     pub items: Vec<HistoryItem>,
+    /// Chi phí / token cộng dồn CLI báo ở lượt gần nhất của `cli_session`, để lượt hỏi tiếp lấy hiệu ra số
+    /// của riêng lượt đó.
+    pub cli_cost_usd: Option<f64>,
+    pub cli_tokens: Option<u64>,
 }
 
 impl Default for SessionRecord {
@@ -62,6 +66,8 @@ impl Default for SessionRecord {
             created: 0,
             updated: 0,
             items: Vec::new(),
+            cli_cost_usd: None,
+            cli_tokens: None,
         }
     }
 }

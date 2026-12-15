@@ -164,21 +164,30 @@ impl LineParser for CodexParser {
                 }
             }
             Some("turn.completed") => {
+                // `usage` lấy từ `total_token_usage`: cộng dồn cả phiên (kể cả khi `exec resume`), `input_tokens`
+                // đã gồm `cached_input_tokens`.
                 let tok = |k: &str| v.pointer(&format!("/usage/{k}")).and_then(Value::as_u64);
-                let tokens = match (tok("input_tokens"), tok("output_tokens")) {
+                let session_tokens = match (tok("input_tokens"), tok("output_tokens")) {
                     (None, None) => None,
                     (a, b) => Some(a.unwrap_or(0) + b.unwrap_or(0)),
                 };
                 out.push(AgentEvent::Finished {
                     ok: true,
                     summary: std::mem::take(&mut self.last_message),
-                    cost_usd: None,
-                    tokens,
+                    session_cost_usd: None,
+                    tokens: None,
+                    session_tokens,
                 });
             }
             Some("turn.failed") => {
                 let msg = v.pointer("/error/message").and_then(Value::as_str).unwrap_or("turn failed");
-                out.push(AgentEvent::Finished { ok: false, summary: msg.to_string(), cost_usd: None, tokens: None });
+                out.push(AgentEvent::Finished {
+                    ok: false,
+                    summary: msg.to_string(),
+                    session_cost_usd: None,
+                    tokens: None,
+                    session_tokens: None,
+                });
             }
             Some("error") => {
                 let msg = v.get("message").and_then(Value::as_str).unwrap_or("error");
@@ -216,7 +225,7 @@ mod tests {
         assert!(matches!(&ev[10], AgentEvent::ToolStart { name, .. } if name == "docs.search"));
         assert!(matches!(&ev[11], AgentEvent::ToolDone { ok: true, .. }));
         assert!(matches!(&ev[12], AgentEvent::Text(_)));
-        assert!(matches!(&ev[13], AgentEvent::Finished { ok: true, summary, tokens: Some(24885), .. } if summary.contains("README")));
+        assert!(matches!(&ev[13], AgentEvent::Finished { ok: true, summary, tokens: None, session_tokens: Some(24885), .. } if summary.contains("README")));
         assert_eq!(ev.len(), 14);
     }
 

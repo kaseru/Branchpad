@@ -84,6 +84,10 @@ pub struct Session {
     pub expanded: BTreeSet<usize>,
     /// Trạng thái ảo hoá danh sách chat.
     pub view: ChatView,
+    /// Chi phí / token cộng dồn CLI báo ở lượt trước của `cli_session` (Claude báo chi phí, Codex báo token
+    /// cộng dồn cả phiên): lấy hiệu để dòng cuối lượt chỉ hiện số của lượt đó.
+    pub cli_cost_usd: Option<f64>,
+    pub cli_tokens: Option<u64>,
 }
 
 /// Chiều cao đã đo của từng dòng chat (theo chỉ số mục đầu dòng) để chỉ dựng phần đang thấy.
@@ -132,6 +136,8 @@ impl Session {
             last_stopped: false,
             send_now: false,
             view: ChatView::default(),
+            cli_cost_usd: None,
+            cli_tokens: None,
         }
     }
 
@@ -157,6 +163,11 @@ impl Session {
         let run_dir = self.run_dir.clone();
         match ev {
             AgentEvent::Started { session_id } => {
+                // Phiên CLI mới (không phải hỏi tiếp): số cộng dồn bắt đầu lại.
+                if self.cli_session.as_deref() != Some(session_id.as_str()) {
+                    self.cli_cost_usd = None;
+                    self.cli_tokens = None;
+                }
                 self.cli_session = Some(session_id);
             }
             AgentEvent::Model(m) => self.run_model = Some(m),
@@ -200,7 +211,9 @@ impl Session {
                     }
                 }
             }
-            AgentEvent::Finished { ok, summary, cost_usd, tokens } => {
+            AgentEvent::Finished { ok, summary, session_cost_usd, tokens, session_tokens } => {
+                let cost_usd = session_cost_usd.map(|total| turn_share(total, &mut self.cli_cost_usd));
+                let tokens = tokens.or_else(|| session_tokens.map(|total| turn_share(total, &mut self.cli_tokens)));
                 self.run = None;
                 self.events = None;
                 let stopped = std::mem::take(&mut self.stopping);
@@ -265,6 +278,8 @@ impl Session {
             created: self.created,
             updated: branchpad_core::now_unix(),
             items: self.items.iter().map(to_history).collect(),
+            cli_cost_usd: self.cli_cost_usd,
+            cli_tokens: self.cli_tokens,
         }
     }
 
@@ -276,12 +291,25 @@ impl Session {
         s.effort = r.effort;
         s.record_id = r.id;
         s.created = r.created;
+        s.cli_cost_usd = r.cli_cost_usd;
+        s.cli_tokens = r.cli_tokens;
         s.items = r.items.into_iter().map(from_history).collect();
         // Thẻ file đã sửa: dựng lại danh sách file của phiên (số file ở dòng kết thúc lượt, "View diff").
         s.changed = s.items.iter().filter_map(|i| if let Item::File(rel) = i { Some(r.run_dir.join(rel)) } else { None }).collect();
         s.run_dir = r.run_dir;
         s
     }
+}
+
+/// Phần của lượt này trong số cộng dồn cả phiên `total`, so với số lượt trước `prev` (rồi ghi `total` vào `prev`).
+/// Chưa có số trước, hoặc số mới nhỏ hơn (CLI bắt đầu đếm lại), thì cả `total` là của lượt này.
+fn turn_share<T: Copy + PartialOrd + std::ops::Sub<Output = T>>(total: T, prev: &mut Option<T>) -> T {
+    let share = match *prev {
+        Some(p) if total >= p => total - p,
+        _ => total,
+    };
+    *prev = Some(total);
+    share
 }
 
 /// Dòng mở đầu khối ảnh đính kèm ở cuối tin nhắn (cùng định dạng bản GPUI để lịch sử phiên dùng chung).
@@ -599,10 +627,47 @@ mod tests {
             repo,
             false,
         );
-        let done = s.apply(AgentEvent::Finished { ok: true, summary: "\n Đã sửa.\nChi tiết".into(), cost_usd: Some(0.5), tokens: Some(1500) }, repo, false);
+        let done = s.apply(AgentEvent::Finished { ok: true, summary: "\n Đã sửa.\nChi tiết".into(), session_cost_usd: Some(0.5), tokens: Some(1500), session_tokens: None }, repo, false);
         assert_eq!(done, Some(TurnDone { ok: true, stopped: false, files: 0, summary: "Đã sửa.".into() }));
         assert!(matches!(&s.items[2], Item::Tool { detail, state: ToolState::Failed, .. } if detail == "a.rs"));
         assert!(matches!(s.items.last(), Some(Item::TurnEnd { ok: true, text }) if text == "Done  ·  $0.50  ·  1.5k tokens"));
+    }
+
+    fn finish(s: &mut Session, cost: Option<f64>, tokens: Option<u64>, session_tokens: Option<u64>) -> String {
+        s.items.push(Item::User("tiếp".into()));
+        s.items.push(Item::Text("ok".into()));
+        let ev = AgentEvent::Finished { ok: true, summary: "ok".into(), session_cost_usd: cost, tokens, session_tokens };
+        s.apply(ev, Path::new("/r"), false);
+        match s.items.last() {
+            Some(Item::TurnEnd { text, .. }) => text.clone(),
+            _ => panic!("no turn end"),
+        }
+    }
+
+    /// Claude báo `total_cost_usd` cộng dồn khi `--resume`: lượt sau chỉ hiện phần chênh. Token của Claude đã là
+    /// của riêng lượt.
+    #[test]
+    fn resumed_turn_shows_only_its_own_cost() {
+        let mut s = Session::new(0, CliKind::Claude);
+        s.apply(AgentEvent::Started { session_id: "a".into() }, Path::new("/r"), false);
+        assert_eq!(finish(&mut s, Some(0.13), Some(27_927), None), "Done  ·  $0.13  ·  27.9k tokens");
+        s.apply(AgentEvent::Started { session_id: "a".into() }, Path::new("/r"), false);
+        assert_eq!(finish(&mut s, Some(0.24), Some(27_946), None), "Done  ·  $0.11  ·  27.9k tokens");
+        // Mở lại từ lịch sử vẫn nhớ mốc cộng dồn.
+        let mut s = Session::from_record(1, s.to_record());
+        s.apply(AgentEvent::Started { session_id: "a".into() }, Path::new("/r"), false);
+        assert_eq!(finish(&mut s, Some(0.30), None, None), "Done  ·  $0.06");
+        // Phiên CLI mới: đếm lại từ đầu.
+        s.apply(AgentEvent::Started { session_id: "b".into() }, Path::new("/r"), false);
+        assert_eq!(finish(&mut s, Some(0.05), None, None), "Done  ·  $0.05");
+    }
+
+    /// Codex báo token cộng dồn cả phiên ở `turn.completed`.
+    #[test]
+    fn resumed_codex_turn_shows_only_its_own_tokens() {
+        let mut s = Session::new(0, CliKind::Codex);
+        assert_eq!(finish(&mut s, None, None, Some(9_418)), "Done  ·  9.4k tokens");
+        assert_eq!(finish(&mut s, None, None, Some(14_423)), "Done  ·  5.0k tokens");
     }
 
     #[test]

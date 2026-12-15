@@ -172,8 +172,9 @@ impl LineParser for AgyParser {
                 out.push(AgentEvent::Finished {
                     ok: !failed,
                     summary: if failed { if error.is_empty() { "ERROR".into() } else { error } } else { response },
-                    cost_usd: None,
+                    session_cost_usd: None,
                     tokens,
+                    session_tokens: None,
                 });
             }
             _ => {}

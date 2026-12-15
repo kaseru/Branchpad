@@ -30,7 +30,17 @@ pub enum AgentEvent {
     /// File bị AI sửa / tạo (đường dẫn tuyệt đối hoặc tương đối với thư mục chạy).
     FileChanged(PathBuf),
     /// Hết lượt. `summary` là câu trả lời cuối hoặc lỗi.
-    Finished { ok: bool, summary: String, cost_usd: Option<f64>, tokens: Option<u64> },
+    /// - `session_cost_usd`: chi phí **cộng dồn cả phiên CLI** (Claude báo `total_cost_usd` như vậy khi `--resume`).
+    /// - `tokens`: token của riêng lượt này (đầu vào gồm cả phần đọc / ghi cache + đầu ra).
+    /// - `session_tokens`: token cộng dồn cả phiên CLI (Codex báo `turn.completed.usage` như vậy), khi CLI không
+    ///   báo riêng lượt. Người nhận lấy hiệu với lần trước để ra số của lượt.
+    Finished {
+        ok: bool,
+        summary: String,
+        session_cost_usd: Option<f64>,
+        tokens: Option<u64>,
+        session_tokens: Option<u64>,
+    },
     /// Lỗi không làm dừng phiên (hoặc stderr khi tiến trình thoát lỗi).
     Error(String),
     /// CLI xin quyền dùng một công cụ (chỉ Claude, khi hỏi quyền trong chat):

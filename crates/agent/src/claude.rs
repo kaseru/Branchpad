@@ -235,17 +235,22 @@ impl LineParser for ClaudeParser {
                         (!text.is_empty()).then(|| text.join("\n"))
                     })
                     .unwrap_or_else(|| subtype.to_string());
+                // `usage` là của riêng lượt này (cộng mọi lần gọi API trong lượt). `input_tokens` chỉ là phần
+                // không cache (thường vài token), phần lớn đầu vào nằm ở `cache_read_input_tokens` /
+                // `cache_creation_input_tokens` nên phải cộng cả vào.
                 let usage = v.get("usage");
-                let tok = |k: &str| usage.and_then(|u| u.get(k)).and_then(Value::as_u64);
-                let tokens = match (tok("input_tokens"), tok("output_tokens")) {
-                    (None, None) => None,
-                    (a, b) => Some(a.unwrap_or(0) + b.unwrap_or(0)),
-                };
+                let parts: Vec<u64> = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"]
+                    .iter()
+                    .filter_map(|k| usage.and_then(|u| u.get(*k)).and_then(Value::as_u64))
+                    .collect();
+                let tokens = (!parts.is_empty()).then(|| parts.iter().sum());
                 out.push(AgentEvent::Finished {
                     ok,
                     summary,
-                    cost_usd: v.get("total_cost_usd").and_then(Value::as_f64),
+                    // `total_cost_usd` cộng dồn cả phiên khi `--resume`.
+                    session_cost_usd: v.get("total_cost_usd").and_then(Value::as_f64),
                     tokens,
+                    session_tokens: None,
                 });
             }
             _ => {}
@@ -282,11 +287,13 @@ mod tests {
         assert!(matches!(&ev[9], AgentEvent::ToolDone { ok: false, .. }));
         assert!(matches!(&ev[10], AgentEvent::Text(_)));
         match &ev[11] {
-            AgentEvent::Finished { ok, summary, cost_usd, tokens } => {
+            AgentEvent::Finished { ok, summary, session_cost_usd, tokens, session_tokens } => {
                 assert!(*ok);
                 assert!(summary.contains("Hello"));
-                assert_eq!(*cost_usd, Some(0.0421));
-                assert_eq!(*tokens, Some(1510));
+                assert_eq!(*session_cost_usd, Some(0.0421));
+                // 1200 đầu vào + 3000 đọc cache + 310 đầu ra.
+                assert_eq!(*tokens, Some(4510));
+                assert_eq!(*session_tokens, None);
             }
             other => panic!("unexpected {other:?}"),
         }

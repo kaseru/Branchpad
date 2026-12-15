@@ -163,7 +163,13 @@ impl AgentRun {
                 on_event(AgentEvent::Error(msg));
             }
             if !finished {
-                on_event(AgentEvent::Finished { ok: false, summary: String::new(), cost_usd: None, tokens: None });
+                on_event(AgentEvent::Finished {
+                    ok: false,
+                    summary: String::new(),
+                    session_cost_usd: None,
+                    tokens: None,
+                    session_tokens: None,
+                });
             }
         });
         Ok(AgentRun { pid, done, kind: opts.kind, stdin: shared_stdin })

@@ -2,7 +2,7 @@
 //!
 //! Mỗi dòng là một object có trường `event`: `init` (có `conversation_id`), `step_update`
 //! (`step_update.step_type` = `tool` với `state` ACTIVE / DONE, hoặc `agent_response` với `text_delta`),
-//! `result` (`result.status` SUCCESS / ERROR, `response`, `error`, `usage.total_tokens`).
+//! `result` (`result.status` SUCCESS / ERROR, `response`, `error`, `usage` cộng dồn cả conversation).
 //! Định dạng lấy theo runner Antigravity của DevDesk (đã chạy thật với agy 1.5.x).
 
 use std::path::PathBuf;
@@ -168,13 +168,21 @@ impl LineParser for AgyParser {
                 let error = s("error");
                 // agy có thể giữ lỗi của một lượt cũ trong conversation và báo lại dù lượt này đã trả lời xong.
                 let failed = (s("status") == "ERROR" || !error.is_empty()) && response.is_empty() && !self.sent_text;
-                let tokens = res.pointer("/usage/total_tokens").and_then(Value::as_u64);
+                // `usage` cộng dồn cả conversation (cả `num_turns`) khi `--conversation`. `input_tokens` không gồm
+                // `cache_read_tokens`, `total_tokens` = input + output (thiếu phần đọc cache); `output_tokens` đã gồm
+                // `thinking_tokens`. Đã chạy thật agy 1.5.31: lượt 1 input 11598 / output 31, lượt 2 input 14035 /
+                // cache_read 9402 / output 62.
+                let tok = |k: &str| res.pointer(&format!("/usage/{k}")).and_then(Value::as_u64);
+                let session_tokens = match (tok("input_tokens"), tok("cache_read_tokens"), tok("output_tokens")) {
+                    (None, None, None) => tok("total_tokens"),
+                    (a, c, b) => Some(a.unwrap_or(0) + c.unwrap_or(0) + b.unwrap_or(0)),
+                };
                 out.push(AgentEvent::Finished {
                     ok: !failed,
                     summary: if failed { if error.is_empty() { "ERROR".into() } else { error } } else { response },
                     session_cost_usd: None,
-                    tokens,
-                    session_tokens: None,
+                    tokens: None,
+                    session_tokens,
                 });
             }
             _ => {}
@@ -205,8 +213,17 @@ mod tests {
         assert!(matches!(&ev[7], AgentEvent::ToolStart { kind: ToolKind::Command, detail, .. } if detail == "cargo test"));
         assert!(matches!(&ev[8], AgentEvent::ToolDone { ok: true, .. }));
         assert!(matches!(&ev[9], AgentEvent::Text(t) if t == "Fixed the typo in README.md."));
-        assert!(matches!(&ev[10], AgentEvent::Finished { ok: true, tokens: Some(5120), .. }));
+        assert!(matches!(&ev[10], AgentEvent::Finished { ok: true, tokens: None, session_tokens: Some(5120), .. }));
         assert_eq!(ev.len(), 11);
+    }
+
+    /// Số thật agy 1.5.31 ở lượt hỏi tiếp thứ 2: cộng cả phần đọc cache, không cộng riêng `thinking_tokens`
+    /// (đã nằm trong `output_tokens`).
+    #[test]
+    fn usage_counts_cache_reads() {
+        let line = r#"{"event":"result","result":{"status":"SUCCESS","response":"ok","num_turns":2,"usage":{"input_tokens":14035,"output_tokens":62,"thinking_tokens":58,"cache_read_tokens":9402,"total_tokens":14097}}}"#;
+        let ev = parse_all(line);
+        assert!(matches!(ev.last(), Some(AgentEvent::Finished { tokens: None, session_tokens: Some(23499), .. })));
     }
 
     #[test]

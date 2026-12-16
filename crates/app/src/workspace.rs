@@ -10,7 +10,7 @@ use cpui::{App, FileDialog, IconName, Rect, Ui};
 
 use crate::repo::{Preload, RepoTab};
 use crate::style::{self, BAR_H, XS};
-use crate::widgets::{fit, font, font_xs, icon_v, text_v};
+use crate::widgets::{fit, font, font_xs, icon_v, tab_close, text_v, CLOSE_HIT};
 use crate::{t, Command};
 
 /// File cài đặt riêng của bản CPUI (xem `save_state`).
@@ -66,6 +66,8 @@ pub struct Workspace {
     pending_files: Vec<PathBuf>,
     /// Tab repo đang có tab khác kéo qua (vẽ vạch chỗ thả), theo khung trước.
     tab_drop_hint: Option<usize>,
+    /// Tab repo có chuột ở nút đóng (vẽ nền nhạt cho nút).
+    tab_close_hover: Option<usize>,
     /// Nút cửa sổ (Linux) đang trỏ chuột ở khung trước.
     title_hover: Option<crate::title_buttons::TitleButton>,
 }
@@ -100,6 +102,7 @@ impl Workspace {
             loaded_rx,
             pending_files: Vec::new(),
             tab_drop_hint: None,
+            tab_close_hover: None,
             title_hover: None,
         }
     }
@@ -435,6 +438,8 @@ impl Workspace {
         let mut moved = None;
         let mut drop_hint = None;
         let hint = self.tab_drop_hint;
+        let close_hover = self.tab_close_hover;
+        let mut x_hover = None;
         // Repo có AI đang chạy: vòng xoay ở chỗ chấm báo, cần vẽ lại liên tục cho nó quay.
         let spin = branchpad_chat::icons::spin_angle();
         if self.tabs.iter().any(|t| t.ai_running()) {
@@ -482,7 +487,7 @@ impl Workspace {
                             icon_v(pt, icon, 12.0, h, 14.0, if active { p.primary } else { p.muted });
                             let label = fit(pt, f, &name, w - 74.0);
                             text_v(pt, f, 34.0, h, &label, fg);
-                            text_v(pt, font_xs(), w - 24.0, h, "×", p.muted);
+                            tab_close(pt, 6.0, h, close_hover == Some(i), false, p.fg, p.muted);
                             // Chấm báo AI xong (bản GPUI: 9 px, xanh #2BFF6E / đỏ #FF3B47, viền trắng).
                             // AI chưa xong: vòng xoay cùng chỗ chấm (cam khi đang chờ cấp quyền), dễ tìm repo đang chạy.
                             if let Some(c) = running {
@@ -508,8 +513,12 @@ impl Workspace {
                         moved = Some((from, i));
                     }
                     let x = ui.input().pointer.map_or(-1.0, |(px, _)| px - r.rect().x);
+                    let on_x = x > r.rect().w - CLOSE_HIT;
+                    if r.hovered() && on_x {
+                        x_hover = Some(i);
+                    }
                     if r.clicked() {
-                        if x > r.rect().w - 32.0 {
+                        if on_x {
                             close = Some(i);
                         } else {
                             select = Some(i);
@@ -543,8 +552,8 @@ impl Workspace {
         if reveal && !self.tabs.is_empty() {
             self.revealed_tab = Some((self.active, self.tabs.len()));
         }
-        if drop_hint != self.tab_drop_hint {
-            self.tab_drop_hint = drop_hint;
+        if (drop_hint, x_hover) != (self.tab_drop_hint, self.tab_close_hover) {
+            (self.tab_drop_hint, self.tab_close_hover) = (drop_hint, x_hover);
             ui.request_repaint();
         }
         if let Some((from, to)) = moved {
@@ -1050,6 +1059,75 @@ mod tests {
         ctx.frame(&mut target, &mut app);
         assert_eq!(names(&app), ["b", "c", "a"]);
         assert_eq!(app.tabs[app.active].name(), "b", "repo đang chọn giữ nguyên");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    fn ui_frames(ctx: &mut Context, target: &mut Offscreen, app: &mut Workspace) {
+        for _ in 0..5 {
+            ctx.frame(target, app);
+        }
+    }
+
+    /// Bấm chuột giữa vào bất kỳ chỗ nào trên tab (tab repo và tab file) là đóng tab đó.
+    /// Ảnh để soát nút đóng: `BP_TABS_SNAP=/tmp/t.png cargo test -p branchpad middle_click_closes_tabs`.
+    #[test]
+    fn middle_click_closes_tabs() {
+        let base = std::env::temp_dir().join(format!("bp-middle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dirs: Vec<PathBuf> = ["a", "b"].iter().map(|n| base.join(n)).collect();
+        for d in &dirs {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("x.rs"), "fn main() {}\n").unwrap();
+            std::fs::write(d.join("y.rs"), "fn main() {}\n").unwrap();
+        }
+        let mut app = Workspace::new(Settings::default(), dirs.clone());
+        let mut target = Offscreen::new(1200.0, 600.0, 1.0).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        for _ in 0..3 {
+            ctx.frame(&mut target, &mut app);
+        }
+        app.active = 0;
+        app.tabs[0].open_in_editor(&dirs[0].join("x.rs"));
+        app.tabs[0].open_in_editor(&dirs[0].join("y.rs"));
+        for t in &mut app.tabs[0].editor.tabs {
+            t.transient = false;
+        }
+        for _ in 0..200 {
+            ctx.frame(&mut target, &mut app);
+            let ed = &app.tabs[0].editor;
+            if ed.tabs[ed.active].view.view_rect.w > 0.0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let middle = |ctx: &mut Context, target: &mut Offscreen, app: &mut Workspace, at: (f32, f32)| {
+            ctx.input.pointer = Some(at);
+            ctx.frame(target, app);
+            (ctx.input.middle_pressed, ctx.input.middle_down) = (true, true);
+            ctx.frame(target, app);
+            (ctx.input.middle_pressed, ctx.input.middle_released, ctx.input.middle_down) = (false, true, false);
+            ctx.frame(target, app);
+            ctx.input.middle_released = false;
+            ctx.frame(target, app);
+        };
+        let n = app.tabs[0].editor.tabs.len();
+        assert!(n >= 2, "{n}");
+        let ed = &app.tabs[0].editor;
+        let r = ed.tabs[ed.active].view.view_rect;
+        // Tab file đầu tiên: giữa phần chữ, cách mép trái khung trình soạn 40 px.
+        middle(&mut ctx, &mut target, &mut app, (r.x + 40.0, r.y - 18.0));
+        assert_eq!(app.tabs[0].editor.tabs.len(), n - 1, "middle click on editor tab");
+        // Tab repo đầu tiên, giữa chữ.
+        let off = if cfg!(target_os = "macos") { 78.0 } else { 12.0 };
+        middle(&mut ctx, &mut target, &mut app, (off + 40.0, 19.0));
+        // Đóng repo luôn hỏi lại trước (`ask_close`).
+        assert_eq!(app.closing.map(|c| c.0), Some(0), "middle click on repo tab");
+        if let Ok(out) = std::env::var("BP_TABS_SNAP") {
+            app.closing = None;
+            ui_frames(&mut ctx, &mut target, &mut app);
+            let snap = target.snapshot();
+            branchpad_chat::snapshot::write_png(std::path::Path::new(&out), snap.width, snap.height, &snap.pixels).unwrap();
+        }
         let _ = std::fs::remove_dir_all(&base);
     }
 

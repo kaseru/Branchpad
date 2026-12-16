@@ -62,6 +62,8 @@ const SM: f32 = 14.0;
 
 thread_local! {
     static HOVER: Cell<u64> = const { Cell::new(0) };
+    /// Tab phiên có chuột ở nút đóng (`id + 1`, 0 = không tab nào).
+    static CLOSE_HOVER: Cell<u64> = const { Cell::new(0) };
 }
 
 fn key_of(k: impl Hash) -> u64 {
@@ -155,6 +157,8 @@ impl ChatApp {
         let mut close = None;
         let mut add = false;
         let mut history = false;
+        let close_hover = CLOSE_HOVER.with(Cell::get);
+        let mut x_hover = 0;
         ui.row().w_fill().h(32).items_center().bg(c.tab_bar).children(|ui| {
             ui.scroll().flex_row().w_fill().h(32).children(|ui| {
                 for (i, s) in self.sessions.iter().enumerate() {
@@ -162,7 +166,7 @@ impl ChatApp {
                     let title = if s.title.is_empty() { t!("agent.session.new").to_string() } else { s.title.clone() };
                     let running = s.is_running();
                     let failed = !running && s.items.last().is_some_and(|it| matches!(it, Item::TurnEnd { ok: false, .. }));
-                    let w = (8.0 + 14.0 + 6.0 + title.chars().count() as f32 * 7.4 + 6.0 + if running || failed { 18.0 } else { 0.0 } + 20.0).min(180.0);
+                    let w = (8.0 + 14.0 + 6.0 + title.chars().count() as f32 * 7.4 + 6.0 + if running || failed { 18.0 } else { 0.0 } + 28.0).min(188.0);
                     let r = hot(ui, ("tab", s.id), w, 32.0, |p, hov| {
                         let (w, h) = p.size();
                         if active {
@@ -173,7 +177,7 @@ impl ChatApp {
                         p.rect(Rect::new(w - 1.0, 0.0, 1.0, h), c.border);
                         icons::agent(p, s.cli, Rect::new(8.0, (h - 14.0) / 2.0, 14.0, 14.0), icons::agent_color(s.cli, c.fg));
                         let f = Font::ui(SM);
-                        let room = w - 28.0 - 24.0 - if running || failed { 18.0 } else { 0.0 };
+                        let room = w - 28.0 - 32.0 - if running || failed { 18.0 } else { 0.0 };
                         let label = fit(p, f, &title, room);
                         text_v(p, f, 28.0, h, &label, if active { c.fg } else { c.muted });
                         let sx = 28.0 + p.measure(f, &label) + 6.0;
@@ -182,15 +186,29 @@ impl ChatApp {
                         } else if failed {
                             icons::circle_mark(p, false, Rect::new(sx, (h - 12.0) / 2.0, 12.0, 12.0), c.danger);
                         }
-                        text_v(p, Font::ui(XS), w - 16.0, h, "×", c.muted);
+                        // Nút đóng 20×20, icon × 14 px (trước là chữ "×" cỡ XS, bé khó bấm).
+                        let on = close_hover == s.id + 1;
+                        let bx = w - 24.0;
+                        if on {
+                            p.rounded(Rect::new(bx, (h - 20.0) / 2.0, 20.0, 20.0), 4.0, c.fg.alpha(0.12));
+                        }
+                        p.icon(IconName::Close, Rect::new(bx + 3.0, (h - 14.0) / 2.0, 14.0, 14.0), if on { c.fg } else { c.muted });
                     });
                     let x = ui.input().pointer.map_or(-1.0, |(px, _)| px - r.rect().x);
+                    let on_x = x > r.rect().w - 30.0;
+                    if r.hovered() && on_x {
+                        x_hover = s.id + 1;
+                    }
                     if r.clicked() {
-                        if x > r.rect().w - 20.0 {
+                        if on_x {
                             close = Some(i);
                         } else {
                             select = Some(i);
                         }
+                    }
+                    // Bấm chuột giữa vào bất kỳ chỗ nào trên tab cũng đóng (như tab trình soạn).
+                    if r.middle_clicked() {
+                        close = Some(i);
                     }
                 }
             });
@@ -204,6 +222,10 @@ impl ChatApp {
             });
         });
         ui.separator();
+        if x_hover != close_hover {
+            CLOSE_HOVER.with(|h| h.set(x_hover));
+            ui.request_repaint();
+        }
         if let Some(i) = select {
             self.active = i;
             self.show_history = false;

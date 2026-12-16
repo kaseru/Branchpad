@@ -77,11 +77,12 @@ pub fn row(ui: &mut Ui<'_>, key: impl Hash, h: f32, selected: bool, p: &Pal, dra
 
 /// Chữ cắt cho vừa `max` px, thêm "…".
 pub fn fit(p: &Painter<'_>, font: Font, text: &str, max: f32) -> String {
-    if max <= 8.0 {
-        return String::new();
-    }
+    // Vừa chỗ thì giữ nguyên, kể cả chỗ hẹp (tên repo một chữ như "b" trước bị mất hẳn).
     if p.measure(font, text) <= max {
         return text.to_string();
+    }
+    if max <= 8.0 {
+        return String::new();
     }
     let ell = p.measure(font, "…");
     let mut end = text.len();
@@ -110,6 +111,24 @@ pub fn text_v(p: &mut Painter<'_>, font: Font, x: f32, h: f32, text: &str, color
 /// Icon `size` căn giữa dọc.
 pub fn icon_v(p: &mut Painter<'_>, name: IconName, x: f32, h: f32, size: f32, color: Color) {
     p.icon(name, Rect::new(x, (h - size) / 2.0, size, size), color);
+}
+
+/// Bề ngang vùng bấm nút đóng tab tính từ mép phải (rộng hơn ô vẽ một chút cho dễ trúng).
+pub const CLOSE_HIT: f32 = 30.0;
+
+/// Nút đóng tab: ô 20×20 cách mép phải `right`, icon × 14 px (trước là chữ "×" cỡ XS, bé khó thấy khó bấm).
+/// Chuột đang ở nút: nền nhạt và × đậm màu chữ; `dirty` mà chuột không ở nút: chấm tròn báo chưa lưu.
+pub fn tab_close(p: &mut Painter<'_>, right: f32, h: f32, hover: bool, dirty: bool, fg: Color, muted: Color) {
+    let (w, _) = p.size();
+    let x = w - right - 20.0;
+    if dirty && !hover {
+        p.rounded(Rect::new(x + 6.0, (h - 8.0) / 2.0, 8.0, 8.0), 4.0, muted);
+        return;
+    }
+    if hover {
+        p.rounded(Rect::new(x, (h - 20.0) / 2.0, 20.0, 20.0), 4.0, fg.alpha(0.12));
+    }
+    p.icon(IconName::Close, Rect::new(x + 3.0, (h - 14.0) / 2.0, 14.0, 14.0), if hover { fg } else { muted });
 }
 
 /// Nút icon nhỏ (20×20) vẽ trong dòng, cách mép phải `right`; hover thì nền nhạt.

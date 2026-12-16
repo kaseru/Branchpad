@@ -678,10 +678,10 @@ impl RepoTab {
                             let nx = 30.0 + pt.measure(font(), &name) + 8.0;
                             let d = fit(pt, font_xs(), &rel, w - nx - 28.0);
                             text_v(pt, font_xs(), nx, h, &d, muted);
-                            let mark = if dirty && !hov { "●" } else { "×" };
-                            text_v(pt, font_xs(), w - 18.0, h, mark, muted);
+                            widgets::tab_close(pt, 4.0, h, false, dirty && !hov, fg, muted);
                         });
-                        if r.hit_right(4.0, 20.0) {
+                        // Như tab trình soạn: bấm × hoặc bấm chuột giữa vào dòng là đóng.
+                        if r.hit_right(4.0, 20.0) || r.r.middle_clicked() {
                             close = Some(i);
                         } else if r.clicked() {
                             pick = Some(i);

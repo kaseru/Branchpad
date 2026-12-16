@@ -13,7 +13,7 @@ use cpui::{FileDialog, FileDialogOutcome, IconName, Rect, Sizing, Ui, Waker};
 use crate::code::{Base, CodeView};
 use crate::image_view::{self, ImageView};
 use crate::style::{self, Pal};
-use crate::widgets::{fit, font, font_xs, icon_v, text_v};
+use crate::widgets::{fit, font, font_xs, icon_v, tab_close, text_v, CLOSE_HIT};
 
 use crate::repo::RepoTab;
 use crate::t;
@@ -703,10 +703,7 @@ impl RepoTab {
                             if let Some(r) = ro {
                                 text_v(pt, font_xs(), 36.0 + pt.measure(f, &label) + 8.0, h, r, p.muted);
                             }
-                            if x_hover {
-                                pt.rounded(Rect::new(w - 28.0, (h - 18.0) / 2.0, 18.0, 18.0), 4.0, p.fg.alpha(0.1));
-                            }
-                            text_v(pt, font_xs(), w - 24.0, h, if dirty && !x_hover { "●" } else { "×" }, p.muted);
+                            tab_close(pt, 6.0, h, x_hover, dirty, p.fg, p.muted);
                             // Chỗ thả tab đang kéo: vạch màu nhấn ở mép trái.
                             if drop_here {
                                 pt.rect(Rect::new(0.0, 0.0, 2.0, h), p.primary);
@@ -714,7 +711,7 @@ impl RepoTab {
                         })
                     });
                     let x = ui.input().pointer.map_or(-1.0, |(px, _)| px - r.rect().x);
-                    let on_x = x > r.rect().w - 28.0;
+                    let on_x = x > r.rect().w - CLOSE_HIT;
                     if r.hovered() && on_x {
                         hover = Some(tab.id);
                     }

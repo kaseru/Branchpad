@@ -433,11 +433,13 @@ impl Widget for Button {
         let icon_size = size + 2.0;
         let icon = if self.loading { None } else { self.icon };
         let has_icon = self.loading || icon.is_some();
-        let icon_only = self.icon_only && has_icon;
         debug_assert!(
-            !icon_only || ui.tooltip_pending,
+            !(self.icon_only && has_icon) || ui.tooltip_pending,
             "an icon-only button needs a tooltip"
         );
+        // No text and an icon: a square icon button, not an empty label and a gap pushing the
+        // icon off center.
+        let icon_only = (self.icon_only || self.text.is_empty()) && has_icon && self.icon_end.is_none();
         if icon_only {
             style = style.w(height).p(0);
         } else if has_icon || self.icon_end.is_some() {

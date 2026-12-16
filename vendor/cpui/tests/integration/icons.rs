@@ -11,6 +11,7 @@ struct Page {
     clicks: u32,
     text_button: Rect,
     square: Rect,
+    unlabeled: Rect,
 }
 
 impl App for Page {
@@ -24,6 +25,7 @@ impl App for Page {
             self.text_button = ui.button("文字").response().rect();
             let square = ui.button("刷新").icon(IconName::Refresh).icon_only();
             self.square = square.tooltip("刷新").response().rect();
+            self.unlabeled = ui.button("").icon(IconName::Plus).tooltip("新建").response().rect();
         });
     }
 }
@@ -110,6 +112,13 @@ fn an_icon_only_button_is_square_and_keeps_its_name() {
         .filter_map(|(_, n)| n.label())
         .collect();
     assert_eq!(names, ["新建", "文字", "刷新"]);
+}
+
+#[test]
+fn a_button_with_an_icon_and_no_text_is_square() {
+    let d = Driver::new();
+    let (b, square) = (d.app.unlabeled, d.app.square);
+    assert_eq!((b.w, b.h), (square.w, square.h), "no empty label and gap beside the icon");
 }
 
 #[test]

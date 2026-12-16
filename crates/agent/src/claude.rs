@@ -20,10 +20,14 @@ use crate::{first_line, truncate, AgentEvent, LineParser, RunOptions, ToolKind};
 pub(crate) fn command(opts: &RunOptions) -> Command {
     let mut cmd = Command::new(&opts.binary);
     cmd.args(["-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits"]);
-    // Đọc, sửa file (kể cả ngoài repo: `acceptEdits` chỉ bỏ hỏi trong thư mục làm việc) và tra web
-    // không hỏi quyền: hộp hỏi cho mấy việc này chỉ làm phiền, người dùng luôn bấm cho phép.
-    cmd.args(["--allowedTools", "Read", "Glob", "Grep", "LS", "NotebookRead"]);
-    cmd.args(["--allowedTools", "Edit", "MultiEdit", "Write", "NotebookEdit", "WebFetch", "WebSearch"]);
+    // Đọc file (kể cả ngoài repo: ảnh chụp agent tự lưu ở /tmp…) và tra web không hỏi quyền:
+    // không đổi gì trên máy nên hộp hỏi chỉ làm phiền.
+    cmd.args(["--allowedTools", "Read", "Glob", "Grep", "LS", "NotebookRead", "WebFetch", "WebSearch"]);
+    // Worktree khác của cùng repo (agent hay tạo `../<tên>` để làm nhánh riêng) tính như trong repo:
+    // `acceptEdits` chỉ bỏ hỏi trong các thư mục làm việc. Sửa file ngoài hẳn repo vẫn hỏi.
+    for dir in sibling_worktrees(&opts.workdir) {
+        cmd.arg("--add-dir").arg(dir);
+    }
     if opts.allow_shell {
         cmd.args(["--allowedTools", "Bash"]);
     }
@@ -50,6 +54,21 @@ pub(crate) fn command(opts: &RunOptions) -> Command {
         cmd.env(crate::CLAUDE_TOKEN_ENV, token.expose());
     }
     cmd
+}
+
+/// Các worktree khác (đang tồn tại) của repo chứa `workdir`, theo `git worktree list --porcelain`.
+fn sibling_worktrees(workdir: &std::path::Path) -> Vec<PathBuf> {
+    let out = Command::new("git").arg("-C").arg(workdir).args(["worktree", "list", "--porcelain"]).output();
+    let Some(out) = out.ok().filter(|o| o.status.success()) else { return Vec::new() };
+    let own = workdir.canonicalize().unwrap_or_else(|_| workdir.to_path_buf());
+    parse_worktrees(&String::from_utf8_lossy(&out.stdout))
+        .into_iter()
+        .filter(|p| p.is_dir() && p.canonicalize().map_or(true, |c| c != own))
+        .collect()
+}
+
+fn parse_worktrees(porcelain: &str) -> Vec<PathBuf> {
+    porcelain.lines().filter_map(|l| l.strip_prefix("worktree ")).map(PathBuf::from).collect()
 }
 
 /// Chỉ dẫn thêm vào system prompt: không chạy lệnh dài ở nền rồi kết thúc lượt.
@@ -370,15 +389,21 @@ mod tests {
         assert!(args.windows(2).any(|w| w == ["--permission-prompt-tool", "stdio"]));
         // Đọc file (kể cả ngoài repo) không hỏi quyền.
         assert!(args.windows(2).any(|w| w == ["--allowedTools", "Read"]));
-        // Sửa file (kể cả ngoài repo) và tra web cũng không hỏi.
-        assert!(args.windows(2).any(|w| w == ["--allowedTools", "Edit"]));
-        assert!(args.iter().any(|a| a == "Write") && args.iter().any(|a| a == "WebFetch"));
+        // Tra web cũng không hỏi; sửa file ngoài repo vẫn hỏi.
+        assert!(args.iter().any(|a| a == "WebFetch"));
+        assert!(!args.iter().any(|a| a == "Write" || a == "Edit"));
 
         // Cho chạy shell: Bash được phép sẵn, thao tác khác vẫn hỏi trong chat.
         let opts = RunOptions { allow_shell: true, ..opts };
         let args: Vec<String> = command(&opts).get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert!(args.windows(2).any(|w| w == ["--allowedTools", "Bash"]));
         assert!(args.windows(2).any(|w| w == ["--permission-prompt-tool", "stdio"]));
+    }
+
+    #[test]
+    fn worktree_list_porcelain() {
+        let text = "worktree /w/repo\nHEAD abc\nbranch refs/heads/main\n\nworktree /w/repo-feat\nHEAD def\ndetached\n";
+        assert_eq!(parse_worktrees(text), vec![PathBuf::from("/w/repo"), PathBuf::from("/w/repo-feat")]);
     }
 
     #[test]

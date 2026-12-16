@@ -20,9 +20,10 @@ use crate::{first_line, truncate, AgentEvent, LineParser, RunOptions, ToolKind};
 pub(crate) fn command(opts: &RunOptions) -> Command {
     let mut cmd = Command::new(&opts.binary);
     cmd.args(["-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits"]);
-    // Công cụ chỉ đọc không hỏi quyền, kể cả file ngoài repo (ảnh chụp agent tự lưu ở /tmp…):
-    // đọc không đổi gì nên hộp hỏi chỉ làm phiền.
+    // Đọc, sửa file (kể cả ngoài repo: `acceptEdits` chỉ bỏ hỏi trong thư mục làm việc) và tra web
+    // không hỏi quyền: hộp hỏi cho mấy việc này chỉ làm phiền, người dùng luôn bấm cho phép.
     cmd.args(["--allowedTools", "Read", "Glob", "Grep", "LS", "NotebookRead"]);
+    cmd.args(["--allowedTools", "Edit", "MultiEdit", "Write", "NotebookEdit", "WebFetch", "WebSearch"]);
     if opts.allow_shell {
         cmd.args(["--allowedTools", "Bash"]);
     }
@@ -369,6 +370,9 @@ mod tests {
         assert!(args.windows(2).any(|w| w == ["--permission-prompt-tool", "stdio"]));
         // Đọc file (kể cả ngoài repo) không hỏi quyền.
         assert!(args.windows(2).any(|w| w == ["--allowedTools", "Read"]));
+        // Sửa file (kể cả ngoài repo) và tra web cũng không hỏi.
+        assert!(args.windows(2).any(|w| w == ["--allowedTools", "Edit"]));
+        assert!(args.iter().any(|a| a == "Write") && args.iter().any(|a| a == "WebFetch"));
 
         // Cho chạy shell: Bash được phép sẵn, thao tác khác vẫn hỏi trong chat.
         let opts = RunOptions { allow_shell: true, ..opts };

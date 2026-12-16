@@ -59,6 +59,18 @@ enum Kind {
     Work,
 }
 
+/// Sự kiện có đổi file không. inotify (Linux) báo cả lúc file chỉ được mở / đọc: `git status` mở `.git/HEAD`,
+/// `.git/index`… nên coi đó là thay đổi thì mỗi lần làm mới (chạy git) lại sinh đợt làm mới mới, git chạy liên
+/// tục hàng chục lần mỗi giây và giao diện giật khi gõ. Chỉ giữ `Close(Write)` (đóng sau khi ghi).
+fn changes_content(kind: &notify::EventKind) -> bool {
+    use notify::event::{AccessKind, AccessMode, EventKind};
+    match kind {
+        EventKind::Access(AccessKind::Close(AccessMode::Write)) => true,
+        EventKind::Access(_) => false,
+        _ => true,
+    }
+}
+
 fn classify(path: &Path, workdir: &Path, git_dir: &Path) -> Kind {
     if let Ok(rel) = path.strip_prefix(git_dir) {
         let first = rel.components().next().map(|c| c.as_os_str().to_string_lossy());
@@ -117,6 +129,7 @@ impl Watcher {
                     eprintln!("branchpad: cannot watch file changes: {e}");
                 }
                 let add = |batch: &mut WatchBatch, ev: notify::Result<notify::Event>| match ev {
+                    Ok(ev) if !changes_content(&ev.kind) => {}
                     Ok(ev) => {
                         for p in ev.paths {
                             match classify(&p, &workdir, &git_dir) {
@@ -169,5 +182,50 @@ mod tests {
         assert!(matches!(classify(Path::new("/r/.git/objects/ab/cd"), w, g), Kind::Ignore));
         assert!(matches!(classify(Path::new("/r/.git/index.lock"), w, g), Kind::Ignore));
         assert!(matches!(classify(Path::new("/r/src/a.rs"), w, g), Kind::Work));
+    }
+
+    #[test]
+    fn reading_a_file_is_not_a_change() {
+        use notify::event::{AccessKind, AccessMode, CreateKind, EventKind, ModifyKind};
+        assert!(!changes_content(&EventKind::Access(AccessKind::Open(AccessMode::Any))));
+        assert!(!changes_content(&EventKind::Access(AccessKind::Close(AccessMode::Read))));
+        assert!(!changes_content(&EventKind::Access(AccessKind::Read)));
+        assert!(changes_content(&EventKind::Access(AccessKind::Close(AccessMode::Write))));
+        assert!(changes_content(&EventKind::Modify(ModifyKind::Any)));
+        assert!(changes_content(&EventKind::Create(CreateKind::File)));
+    }
+
+    /// `git status` chỉ đọc `.git` thì watcher không được báo đợt nào (trước đây báo liên tục, git chạy vòng lặp).
+    #[test]
+    fn git_status_does_not_trigger_a_batch() {
+        let dir = std::env::temp_dir().join(format!("bp-watch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Như app gọi git (`GIT_OPTIONAL_LOCKS=0`: `git status` không ghi lại `.git/index`).
+        let git = |args: &[&str]| {
+            std::process::Command::new("git").arg("-C").arg(&dir).args(args).env("GIT_OPTIONAL_LOCKS", "0").output().unwrap()
+        };
+        git(&["init", "-q"]);
+        std::fs::write(dir.join("a.txt"), "a").unwrap();
+        git(&["add", "."]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"]);
+
+        let (tx, rx) = mpsc::channel();
+        let _w = Watcher::start(&dir, &dir.join(".git"), move |b| {
+            let _ = tx.send(b);
+        })
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(300)); // chờ luồng nền đăng ký xong
+        for _ in 0..3 {
+            git(&["status", "--porcelain"]);
+            git(&["rev-parse", "HEAD"]);
+        }
+        let got = rx.recv_timeout(Duration::from_millis(800));
+        assert!(got.is_err(), "đọc .git không phải thay đổi: {got:?}");
+
+        std::fs::write(dir.join("a.txt"), "b").unwrap();
+        let got = rx.recv_timeout(Duration::from_secs(3)).expect("ghi file phải báo");
+        assert!(got.paths.contains(&dir.join("a.txt")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

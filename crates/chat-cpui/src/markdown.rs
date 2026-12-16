@@ -158,6 +158,11 @@ fn is_delimiter_row(line: &str) -> bool {
 }
 
 fn blocks(src: &str) -> Vec<Block> {
+    blocks_with(src, false)
+}
+
+/// `breaks`: mỗi lần xuống dòng là xuống dòng thật (tin người dùng gõ, như chat), không nối thành một đoạn.
+fn blocks_with(src: &str, breaks: bool) -> Vec<Block> {
     let lines: Vec<&str> = src.lines().collect();
     let mut out = Vec::new();
     let mut para = String::new();
@@ -251,7 +256,7 @@ fn blocks(src: &str) -> Vec<Block> {
         if para.is_empty() {
             if let Some(Block::Item { text, .. }) = out.last_mut() {
                 if !was_blank || indent > 0 {
-                    text.push(if was_blank { '\n' } else { ' ' });
+                    text.push(if was_blank || breaks { '\n' } else { ' ' });
                     text.push_str(trimmed);
                     continue;
                 }
@@ -263,7 +268,7 @@ fn blocks(src: &str) -> Vec<Block> {
         if !para.is_empty() {
             para.push(if hard_break { '\n' } else { ' ' });
         }
-        hard_break = line.ends_with("  ") || trimmed.ends_with('\\');
+        hard_break = breaks || line.ends_with("  ") || trimmed.ends_with('\\');
         para.push_str(trimmed.strip_suffix('\\').unwrap_or(trimmed));
     }
     flush(&mut para, &mut out);
@@ -559,7 +564,15 @@ fn list_item_row(ui: &mut Ui<'_>, level: usize, mark: &Mark, text: &str) -> Opti
 
 /// Vẽ `src` thành các khối, chữ bôi đen & copy được. Trả về đích của link vừa bấm (URL hoặc đường dẫn file).
 pub fn show(ui: &mut Ui<'_>, src: &str) -> Option<String> {
-    let blocks = blocks(src);
+    show_blocks(ui, &blocks(src))
+}
+
+/// Như [`show`] nhưng giữ mọi lần xuống dòng (tin người dùng: Shift+Enter xuống dòng thì hiện đúng thế).
+pub fn show_with_breaks(ui: &mut Ui<'_>, src: &str) -> Option<String> {
+    show_blocks(ui, &blocks_with(src, true))
+}
+
+fn show_blocks(ui: &mut Ui<'_>, blocks: &[Block]) -> Option<String> {
     let mut clicked = None;
     ui.column().w_fill().gap(8).children(|ui| {
         let mut i = 0;
@@ -622,6 +635,17 @@ mod tests {
 
     fn pieces(s: &str) -> Vec<(Style, String, Option<usize>)> {
         inlines(s, Style::default()).0.into_iter().map(|p| (p.style, p.text, p.link)).collect()
+    }
+
+    /// Tin người dùng: mỗi lần xuống dòng giữ nguyên; markdown chuẩn (trả lời của AI) vẫn nối thành một đoạn.
+    #[test]
+    fn user_line_breaks_are_kept() {
+        let src = "dòng một\ndòng hai\n- mục\n  tiếp mục\n\nđoạn mới";
+        let b = blocks_with(src, true);
+        assert_eq!(b[0], Block::Para("dòng một\ndòng hai".into()));
+        assert!(matches!(&b[1], Block::Item { text, .. } if text == "mục\ntiếp mục"), "{:?}", b[1]);
+        assert_eq!(b[2], Block::Para("đoạn mới".into()));
+        assert_eq!(blocks("dòng một\ndòng hai")[0], Block::Para("dòng một dòng hai".into()));
     }
 
     #[test]

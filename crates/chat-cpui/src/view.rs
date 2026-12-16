@@ -813,6 +813,8 @@ impl ChatApp {
                 // Ảnh ghi ở cuối tin (định dạng bản GPUI); đang chạy thì cả tin + ảnh vào hàng chờ.
                 let prompt = if images.is_empty() { text } else { session::join_images(&text, &images) };
                 self.show_history = false;
+                // Gửi xong: ô soạn thu về cỡ ban đầu (2 dòng, tự giãn), bỏ cả cỡ đã kéo tay.
+                (self.input_rows, self.input_resize) = (0, None);
                 self.send(i, prompt, Some(ui.waker()));
             } else if !self.sessions[i].queued.is_empty() && !self.sessions[i].is_running() {
                 let next = self.sessions[i].queued.remove(0);
@@ -950,8 +952,9 @@ pub fn row(ui: &mut Ui<'_>, s: &Session, start: usize, end: usize, running: bool
                         });
                     }
                     if !text.trim().is_empty() {
-                        // Tin của người dùng cũng là markdown (bản GPUI), bôi đen & copy được.
-                        let link = ui.column().text_size(SM).children(|ui| crate::markdown::show(ui, text.trim()));
+                        // Tin của người dùng cũng là markdown (bản GPUI), bôi đen & copy được; xuống dòng lúc gõ được
+                        // giữ nguyên (markdown chuẩn nối các dòng liền nhau thành một đoạn, tin hiện viết liền).
+                        let link = ui.column().text_size(SM).children(|ui| crate::markdown::show_with_breaks(ui, text.trim()));
                         acts.extend(link.map(Act::Link));
                     }
                     // Ảnh đã gửi: ô thu nhỏ 110×76 (bản GPUI), bấm thì mở ảnh trong trình soạn. File không còn /

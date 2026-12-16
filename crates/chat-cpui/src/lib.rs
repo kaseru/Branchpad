@@ -1144,7 +1144,7 @@ mod tests {
     }
 
     /// Đã kéo tay ô soạn thấp, gõ / dán nhiều dòng thì ô vẫn tự cao lên theo chữ (cỡ kéo tay là tối thiểu),
-    /// tới 60% chiều cao panel; xoá chữ thì về lại cỡ đã kéo.
+    /// tới 60% chiều cao panel; xoá chữ thì về lại cỡ đã kéo; gửi xong thì về cỡ ban đầu.
     #[test]
     fn composer_grows_past_its_dragged_size() {
         let dir = std::env::temp_dir().join(format!("bp-grow-{}", std::process::id()));
@@ -1181,6 +1181,18 @@ mod tests {
         frames(&mut ctx, &mut app);
         assert_eq!(app.0.input_h, small, "xoá chữ: về cỡ đã kéo");
         assert_eq!(app.0.input_rows, view::INPUT_ROWS + 1, "không đổi cỡ đã kéo");
+        // Gõ nhiều dòng rồi Enter gửi: ô thu về cỡ ban đầu (2 dòng), thấp hơn cả cỡ đã kéo.
+        app.0.input = "dòng một\ndòng hai\ndòng ba\ndòng bốn".into();
+        frames(&mut ctx, &mut app);
+        ctx.input.keys.push(cpui::Key::Enter);
+        frames(&mut ctx, &mut app);
+        assert!(app.0.input.is_empty(), "{:?}", app.0.input);
+        assert!(matches!(app.0.sessions[0].items.first(), Some(Item::User(t)) if t == "dòng một\ndòng hai\ndòng ba\ndòng bốn"));
+        assert_eq!(app.0.input_rows, 0);
+        assert!(app.0.input_h < small, "gửi xong: {small} → {}", app.0.input_h);
+        if let Ok(out) = std::env::var("BP_SENT_SNAP") {
+            snapshot::render(&mut app.0, 460.0, 700.0, true, std::path::Path::new(&out), |_| false).unwrap();
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

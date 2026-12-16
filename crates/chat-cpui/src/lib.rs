@@ -108,6 +108,8 @@ pub struct ChatApp {
     pub input_resize: Option<(f32, u32)>,
     /// Bề rộng ô nhập lần vẽ trước (đếm dòng tự xuống khi tự giãn).
     input_w: f32,
+    /// Chiều cao ô soạn ở khung trước (để test xem ô có tự cao lên).
+    input_h: f32,
     /// Đoạn trích dẫn chờ gửi kèm tin nhắn kế tiếp (chuột phải lên câu trả lời của AI), hiện thành thẻ trên ô soạn.
     pub quotes: Vec<String>,
     /// File / thư mục đính kèm (kéo vào panel), hiện thành chip trên ô soạn; gửi đi thành dòng `@đường/dẫn` đầu tin.
@@ -189,6 +191,7 @@ impl ChatApp {
             input_rows,
             input_resize: None,
             input_w: 0.0,
+            input_h: 0.0,
             msg_thumbs: thumb::Thumbs::default(),
             requests: Vec::new(),
             focus_composer: false,
@@ -1140,7 +1143,48 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Ô soạn tự giãn theo nội dung (2..10 dòng); kéo thanh nắm ở mép trên: lên thì ô cao thêm, xuống thì thấp lại
+    /// Đã kéo tay ô soạn thấp, gõ / dán nhiều dòng thì ô vẫn tự cao lên theo chữ (cỡ kéo tay là tối thiểu),
+    /// tới 60% chiều cao panel; xoá chữ thì về lại cỡ đã kéo.
+    #[test]
+    fn composer_grows_past_its_dragged_size() {
+        let dir = std::env::temp_dir().join(format!("bp-grow-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = Host(with_cli(ChatApp::with_settings(dir.clone(), Settings::default())));
+        let mut target = Offscreen::new(460.0, 700.0, 1.0).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        app.0.input_rows = view::INPUT_ROWS + 1;
+        let mut frames = |ctx: &mut Context, app: &mut Host| {
+            for _ in 0..4 {
+                ctx.frame(&mut target, app);
+            }
+        };
+        frames(&mut ctx, &mut app);
+        let small = app.0.input_h;
+        assert!(small > 0.0);
+        app.0.input = "một dòng chữ\n".repeat(8);
+        frames(&mut ctx, &mut app);
+        let tall = app.0.input_h;
+        assert!(tall >= small + 5.0 * 15.0, "9 dòng phải cao hơn hẳn 3 dòng: {small} → {tall}");
+        // Một đoạn dài không xuống dòng tay: tự xuống dòng theo từ cũng làm ô cao lên.
+        app.0.input = "thêm kiểm tra cho hàm đổi tên nhánh khi tên có dấu cách ".repeat(6);
+        frames(&mut ctx, &mut app);
+        assert!(app.0.input_h > small + 2.0 * 15.0, "đoạn dài: {small} → {}", app.0.input_h);
+        // Rất nhiều dòng: dừng ở ~60% panel (700 px; dòng thật cao hơn 20 px chút), phần còn lại cuộn.
+        app.0.input = "x\n".repeat(200);
+        frames(&mut ctx, &mut app);
+        assert!(app.0.input_h <= 700.0 * 0.7, "{}", app.0.input_h);
+        if let Ok(out) = std::env::var("BP_GROW_SNAP") {
+            app.0.input = "thêm kiểm tra cho hàm đổi tên nhánh khi tên có dấu cách ".repeat(6);
+            snapshot::render(&mut app.0, 460.0, 700.0, true, std::path::Path::new(&out), |_| false).unwrap();
+        }
+        app.0.input.clear();
+        frames(&mut ctx, &mut app);
+        assert_eq!(app.0.input_h, small, "xoá chữ: về cỡ đã kéo");
+        assert_eq!(app.0.input_rows, view::INPUT_ROWS + 1, "không đổi cỡ đã kéo");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Ô soạn tự giãn theo nội dung (tới 60% panel); kéo thanh nắm ở mép trên: lên thì ô cao thêm, xuống thì thấp lại
     /// (tối thiểu 2 dòng), giữ cỡ đã kéo; bấm đúp về tự giãn. Ảnh `BP_COMPOSER_SNAP` để xem bằng mắt.
     #[test]
     fn composer_resizes_by_dragging_its_top_edge() {

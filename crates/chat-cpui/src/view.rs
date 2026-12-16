@@ -654,10 +654,11 @@ impl ChatApp {
                     // Thanh nắm ở mép trên thẻ: kéo lên cho ô soạn cao thêm, kéo xuống thấp lại (đặt cỡ cố định);
                     // bấm đúp về tự giãn theo nội dung.
                     let max_rows = ((self.panel_rect.h * 0.6 / INPUT_LINE).floor() as u32).clamp(INPUT_ROWS, INPUT_ROWS_MAX);
-                    // Tự giãn (bản GPUI `auto_grow(2, 10)`): số dòng hiện ra của chữ đang gõ, kể cả dòng tự xuống.
+                    // Tự giãn: số dòng hiện ra của chữ đang gõ, kể cả dòng tự xuống.
                     let font = Font::ui(ui.theme().font_size);
-                    let auto = auto_rows(&self.input, self.input_w - 24.0, |l| ui.font_system().measure(font, l));
-                    let rows = if self.input_rows == 0 { auto } else { self.input_rows };
+                    let auto = auto_rows(&self.input, self.input_w - 24.0, max_rows, |l| ui.font_system().measure(font, l));
+                    // Cỡ kéo tay là chiều cao tối thiểu: gõ dài hơn thì vẫn tự cao thêm (trước bị cố định, phải kéo tay).
+                    let rows = auto.max(self.input_rows);
                     let dragging = self.input_resize.is_some();
                     let grip = hot(ui, "composer-grip", Sizing::FILL, 8.0, |p, hov| {
                         // Luôn hiện mờ cho biết kéo được; rê chuột vào thì rõ, đang kéo thì màu chính.
@@ -689,13 +690,13 @@ impl ChatApp {
                             None => self.input_resize = None,
                         }
                     }
-                    let rows = if self.input_rows == 0 { auto } else { self.input_rows.clamp(INPUT_ROWS, max_rows) };
+                    let rows = if self.input_rows == 0 { auto } else { auto.max(self.input_rows.clamp(INPUT_ROWS, max_rows)) };
                     ui.column().w_fill().px(4).children(|ui| {
                         let r = ui.with_theme(field_theme, |ui| {
                             ui.textarea(&mut self.input).multiline(rows).placeholder(t!("agent.input.placeholder")).autofocus().response()
                         });
                         if r.rect().w > 0.0 {
-                            self.input_w = r.rect().w;
+                            (self.input_w, self.input_h) = (r.rect().w, r.rect().h);
                         }
                         self.composer_focused = r.focused();
                         // Cmd+V khi clipboard có ảnh (ảnh chụp màn hình…): đính kèm.
@@ -1090,19 +1091,41 @@ pub fn row(ui: &mut Ui<'_>, s: &Session, start: usize, end: usize, running: bool
     }
 }
 
-/// Ô soạn tin: số dòng tối thiểu, tối đa khi tự giãn (bản GPUI `auto_grow(2, 10)`), tối đa khi kéo thanh nắm,
+/// Ô soạn tin: số dòng tối thiểu, tối đa (cả tự giãn lẫn kéo thanh nắm, còn bị giới hạn 60% chiều cao panel),
 /// chiều cao một dòng (kéo thanh nắm đổi theo bước này).
 pub const INPUT_ROWS: u32 = 2;
-const INPUT_ROWS_AUTO: u32 = 10;
 const INPUT_ROWS_MAX: u32 = 40;
 const INPUT_LINE: f32 = 20.0;
 
 /// Số dòng ô soạn khi tự giãn: số dòng hiện ra của `text` trong bề rộng `room` (kể cả dòng tự xuống), trong
-/// khoảng [`INPUT_ROWS`]..=10.
-fn auto_rows(text: &str, room: f32, measure: impl Fn(&str) -> f32) -> u32 {
+/// khoảng [`INPUT_ROWS`]..=`max` (60% chiều cao panel; dài hơn nữa thì ô cuộn).
+fn auto_rows(text: &str, room: f32, max: u32, measure: impl Fn(&str) -> f32) -> u32 {
     let room = room.max(40.0);
-    let lines: u32 = text.split('\n').map(|l| (measure(l) / room).ceil().max(1.0) as u32).sum();
-    lines.clamp(INPUT_ROWS, INPUT_ROWS_AUTO)
+    let lines: u32 = text.split('\n').map(|l| wrapped_lines(l, room, &measure)).sum();
+    lines.clamp(INPUT_ROWS, max.max(INPUT_ROWS))
+}
+
+/// Số dòng một dòng chữ chiếm khi xuống dòng theo từ như ô soạn (từ không vừa thì sang dòng mới, từ dài hơn cả
+/// dòng thì bị cắt). Đếm theo ký tự sẽ thiếu dòng: ô không cao lên mà hiện thanh cuộn.
+fn wrapped_lines(line: &str, room: f32, measure: impl Fn(&str) -> f32) -> u32 {
+    let (mut lines, mut x) = (1u32, 0.0f32);
+    for word in line.split_inclusive(' ') {
+        let w = measure(word);
+        // Dấu cách cuối từ được treo ở cuối dòng, không đẩy từ sang dòng mới.
+        let fit = measure(word.trim_end_matches(' '));
+        if x > 0.0 && x + fit > room {
+            lines += 1;
+            x = 0.0;
+        }
+        if fit > room {
+            let extra = (fit / room).ceil() as u32 - 1;
+            lines += extra;
+            x = w - room * extra as f32;
+        } else {
+            x += w;
+        }
+    }
+    lines
 }
 
 /// Cỡ ảnh thu nhỏ trong tin đã gửi (bản GPUI: 110×76).
@@ -1269,10 +1292,14 @@ mod tests {
     #[test]
     fn composer_grows_with_its_text() {
         let measure = |l: &str| l.chars().count() as f32 * 10.0;
-        assert_eq!(auto_rows("", 200.0, measure), INPUT_ROWS);
-        assert_eq!(auto_rows("a\nb\nc\nd", 200.0, measure), 4);
+        assert_eq!(auto_rows("", 200.0, 10, measure), INPUT_ROWS);
+        assert_eq!(auto_rows("a\nb\nc\nd", 200.0, 10, measure), 4);
         // 45 ký tự × 10 px trong ô 200 px: 3 dòng tự xuống + 1 dòng.
-        assert_eq!(auto_rows(&format!("{}\nx", "y".repeat(45)), 200.0, measure), 4);
-        assert_eq!(auto_rows(&"x\n".repeat(30), 200.0, measure), INPUT_ROWS_AUTO);
+        assert_eq!(auto_rows(&format!("{}\nx", "y".repeat(45)), 200.0, 10, measure), 4);
+        assert_eq!(auto_rows(&"x\n".repeat(30), 200.0, 10, measure), 10);
+        assert_eq!(auto_rows(&"x\n".repeat(30), 200.0, 25, measure), 25);
+        // Xuống dòng theo từ: 3 từ 12 ký tự (+ dấu cách) trong ô 20 ký tự là 3 dòng, đếm theo ký tự chỉ ra 2.
+        assert_eq!(wrapped_lines("aaaaaaaaaaaa bbbbbbbbbbbb cccccccccccc", 200.0, measure), 3);
+        assert_eq!(wrapped_lines("aaaa bbbb", 200.0, measure), 1);
     }
 }

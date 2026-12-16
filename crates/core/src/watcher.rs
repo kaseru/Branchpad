@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use notify::{RecommendedWatcher, RecursiveMode, Watcher as _};
@@ -25,7 +25,26 @@ impl WatchBatch {
 
 /// Giữ watcher sống; drop là dừng theo dõi.
 pub struct Watcher {
-    _inner: RecommendedWatcher,
+    slot: Arc<Mutex<Slot>>,
+}
+
+/// Watcher của hệ điều hành, dựng ở luồng nền.
+#[derive(Default)]
+struct Slot {
+    inner: Option<RecommendedWatcher>,
+    /// [`Watcher`] đã drop: luồng nền dựng xong thì bỏ luôn.
+    dropped: bool,
+}
+
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        // Drop watcher của hệ điều hành ngoài khoá; kênh sự kiện đóng theo, luồng gom sự kiện tự thoát.
+        let inner = self.slot.lock().map(|mut s| {
+            s.dropped = true;
+            s.inner.take()
+        });
+        drop(inner);
+    }
 }
 
 /// Gom sự kiện thành một đợt khi yên lặng đủ khoảng này (debounce cuối): build / checkout bắn hàng loạt sự kiện
@@ -62,24 +81,41 @@ fn classify(path: &Path, workdir: &Path, git_dir: &Path) -> Kind {
 impl Watcher {
     /// Bắt đầu theo dõi `workdir` (đệ quy) và `git_dir`. `on_batch` được gọi
     /// trên luồng nền của watcher.
+    ///
+    /// Đăng ký theo dõi làm ở luồng nền: Linux (inotify) phải đi hết cây thư mục để đặt watch cho từng thư mục
+    /// con (cả `target/`, `node_modules/`), repo lớn mất hàng trăm ms, làm ở luồng giao diện thì app treo lúc
+    /// khởi động / mở repo. Lỗi đăng ký chỉ ghi ra stderr.
     pub fn start(
         workdir: &Path,
         git_dir: &Path,
         on_batch: impl Fn(WatchBatch) + Send + 'static,
     ) -> notify::Result<Self> {
+        let slot = Arc::new(Mutex::new(Slot::default()));
         let (tx, rx) = mpsc::channel::<notify::Result<notify::Event>>();
-        let mut inner = notify::recommended_watcher(tx)?;
-        inner.watch(workdir, RecursiveMode::Recursive)?;
-        if !git_dir.starts_with(workdir) {
-            // Worktree phụ: thư mục git nằm ngoài thư mục làm việc.
-            inner.watch(git_dir, RecursiveMode::Recursive)?;
-        }
+        let (watch_dir, watch_git, shared) = (workdir.to_path_buf(), git_dir.to_path_buf(), slot.clone());
+        let register = move || -> notify::Result<()> {
+            let mut inner = notify::recommended_watcher(tx)?;
+            inner.watch(&watch_dir, RecursiveMode::Recursive)?;
+            if !watch_git.starts_with(&watch_dir) {
+                // Worktree phụ: thư mục git nằm ngoài thư mục làm việc.
+                inner.watch(&watch_git, RecursiveMode::Recursive)?;
+            }
+            let mut slot = shared.lock().map_err(|_| notify::Error::generic("watcher lock poisoned"))?;
+            if !slot.dropped {
+                slot.inner = Some(inner);
+            }
+            Ok(())
+        };
 
         let workdir = workdir.to_path_buf();
         let git_dir = git_dir.to_path_buf();
         std::thread::Builder::new()
             .name("branchpad-watch".into())
             .spawn(move || {
+                // Lỗi thì `tx` đã drop cùng watcher, `rx.recv()` bên dưới kết thúc ngay.
+                if let Err(e) = register() {
+                    eprintln!("branchpad: cannot watch file changes: {e}");
+                }
                 let add = |batch: &mut WatchBatch, ev: notify::Result<notify::Event>| match ev {
                     Ok(ev) => {
                         for p in ev.paths {
@@ -116,7 +152,7 @@ impl Watcher {
             })
             .map_err(|e| notify::Error::generic(&e.to_string()))?;
 
-        Ok(Watcher { _inner: inner })
+        Ok(Watcher { slot })
     }
 }
 

@@ -7,4 +7,5 @@ Icon=branchpad
 Terminal=false
 Categories=Development;RevisionControl;TextEditor;
 MimeType=inode/directory;text/plain;
+StartupNotify=true
 StartupWMClass=branchpad

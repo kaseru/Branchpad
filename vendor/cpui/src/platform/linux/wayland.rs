@@ -1,5 +1,6 @@
 //! A Wayland window exported through the xdg-foreign protocol, so that a dialog of the desktop
-//! portal, another application, stands over it as over its parent.
+//! portal, another application, stands over it as over its parent. [Branchpad] Also activating a
+//! window with a token of the xdg-activation protocol that another process received.
 
 // Scope: this module. Every `unsafe` block has a `// SAFETY:` comment.
 #![allow(unsafe_code)] // winit's display and surface, shared through their raw pointers
@@ -15,6 +16,7 @@ use wayland_client::protocol::wl_registry::WlRegistry;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
 use wayland_protocols::xdg::foreign::zv2::client::zxdg_exported_v2::{self, ZxdgExportedV2};
+use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
 use wayland_protocols::xdg::foreign::zv2::client::zxdg_exporter_v2::ZxdgExporterV2;
 
 /// An exported window, exported until dropped. Drop it before the window.
@@ -67,6 +69,46 @@ pub(super) fn export(window: &Window) -> Option<Exported> {
         _queue: queue,
         connection,
     })
+}
+
+/// [Branchpad] Activates `window`, if it is a Wayland window, with the xdg-activation `token` that
+/// the desktop gave a launch of the application: the compositor brings it forward with the
+/// keyboard and ends the launch's busy cursor. `false` if the compositor cannot.
+pub(crate) fn activate(window: &Window, token: &str) -> bool {
+    let (Ok(RawWindowHandle::Wayland(surface)), Ok(RawDisplayHandle::Wayland(display))) = (
+        window.window_handle().map(|handle| handle.as_raw()),
+        window.display_handle().map(|handle| handle.as_raw()),
+    ) else {
+        return false;
+    };
+    let (display, surface) = (display.display.as_ptr(), surface.surface.as_ptr());
+    let activate = || -> Option<()> {
+        // SAFETY: the live window's display, which stays open while it does; this connection
+        // shares it on a queue of its own for the requests below and does not close it.
+        let connection =
+            Connection::from_backend(unsafe { Backend::from_foreign_display(display.cast()) });
+        let (globals, queue) = registry_queue_init::<Handle>(&connection).ok()?;
+        let activation: XdgActivationV1 = globals.bind(&queue.handle(), 1..=1, ()).ok()?;
+        // SAFETY: the live window's `wl_surface`, used only for the request below.
+        let surface = unsafe { ObjectId::from_ptr(WlSurface::interface(), surface.cast()) };
+        let surface = WlSurface::from_id(&connection, surface.ok()?).ok()?;
+        activation.activate(token.to_owned(), &surface);
+        activation.destroy();
+        connection.flush().ok()
+    };
+    activate().is_some()
+}
+
+impl Dispatch<XdgActivationV1, ()> for Handle {
+    fn event(
+        _: &mut Self,
+        _: &XdgActivationV1,
+        _: <XdgActivationV1 as Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
 }
 
 /// The handle the compositor gives the export.

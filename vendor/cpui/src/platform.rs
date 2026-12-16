@@ -330,8 +330,18 @@ pub(crate) fn focus_window(window: &Window) {
         apple::dock::activate();
         window.focus_window();
         #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
-        if linux::is_wayland(window) {
-            window.request_user_attention(Some(winit::window::UserAttentionType::Informational));
+        {
+            // [Branchpad] Có token kích hoạt của desktop (`cpui::set_activation_token`, vd. file mở từ trình quản
+            // lý file chuyển sang tiến trình đang chạy) thì dùng nó: Wayland cho cửa sổ lên trước thật, và desktop
+            // thôi hiện con trỏ "đang mở" (không dùng thì con trỏ xoay tới khi hết giờ chờ).
+            let token = crate::native::take_activation_token();
+            if linux::is_wayland(window) {
+                if !token.is_some_and(|token| linux::activate_wayland(window, &token)) {
+                    window.request_user_attention(Some(winit::window::UserAttentionType::Informational));
+                }
+            } else if let Some(token) = token {
+                linux::startup_complete_x11(&token);
+            }
         }
     }
 }

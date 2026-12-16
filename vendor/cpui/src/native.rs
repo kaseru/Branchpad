@@ -68,6 +68,29 @@ pub fn open_files(paths: impl IntoIterator<Item = PathBuf>) {
     }
 }
 
+/// [Branchpad] Token kích hoạt của lần mở app / mở file gần nhất (Linux: `XDG_ACTIVATION_TOKEN` trên Wayland,
+/// `DESKTOP_STARTUP_ID` trên X11) mà launcher (GNOME Shell, trình quản lý file, portal) cấp cho tiến trình mới.
+static ACTIVATION: Mutex<Option<String>> = Mutex::new(None);
+
+/// [Branchpad] Giao token kích hoạt của desktop (Linux) cho app: cửa sổ chính tạo sau đó dùng nó để nhận focus,
+/// tạo rồi thì lần [`Ui::focus_window`](crate::Ui::focus_window) tới dùng nó. Desktop hiện con trỏ "đang mở" từ
+/// lúc cấp token tới khi một cửa sổ dùng nó (hoặc hết giờ chờ, ~15 giây trên GNOME); token không ai dùng thì
+/// con trỏ xoay mãi. Tiến trình thứ hai chỉ chuyển file sang tiến trình đang chạy thì gửi kèm token của nó rồi
+/// tiến trình đang chạy gọi hàm này. Gọi được từ luồng bất kỳ. Nơi khác Linux bỏ qua.
+pub fn set_activation_token(token: String) {
+    if let Ok(mut t) = ACTIVATION.lock() {
+        *t = Some(token).filter(|t| !t.is_empty());
+    }
+}
+
+#[cfg_attr(
+    not(all(unix, not(any(target_vendor = "apple", target_os = "android")))),
+    allow(dead_code)
+)]
+pub(crate) fn take_activation_token() -> Option<String> {
+    ACTIVATION.lock().ok().and_then(|mut t| t.take())
+}
+
 pub(crate) fn set_open_files_waker(wake: impl Fn() + Send + Sync + 'static) {
     let _ = WAKE.set(Box::new(wake));
 }

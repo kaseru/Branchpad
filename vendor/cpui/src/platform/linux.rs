@@ -14,7 +14,7 @@ mod wayland;
 pub(crate) mod xsettings;
 
 pub(crate) use file_dialog::show as show_file_dialog;
-pub(crate) use wayland::Exported;
+pub(crate) use wayland::{Exported, activate as activate_wayland};
 
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -36,6 +36,58 @@ pub(crate) fn is_wayland(window: &winit::window::Window) -> bool {
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let handle = window.window_handle().map(|handle| handle.as_raw());
     matches!(handle, Ok(RawWindowHandle::Wayland(_)))
+}
+
+/// [Branchpad] Tells the X11 desktop that the launch with startup notification id `id` is over,
+/// so that it stops showing the busy cursor: the message `remove: ID=…` of the startup
+/// notification protocol, sent to the root window in 20-byte parts. For a launch that ended in a
+/// window that already existed (the file went to the running process); a new window does this
+/// through winit.
+pub(crate) fn startup_complete_x11(id: &str) {
+    let send = || -> Option<()> {
+        let (conn, screen) = RustConnection::connect(None).ok()?;
+        let root = conn.setup().roots.get(screen)?.root;
+        let atom = |name: &[u8]| Some(conn.intern_atom(false, name).ok()?.reply().ok()?.atom);
+        let (begin, more) = (atom(b"_NET_STARTUP_INFO_BEGIN")?, atom(b"_NET_STARTUP_INFO")?);
+        // The sender's window, as the protocol asks.
+        let window = conn.generate_id().ok()?;
+        conn.create_window(
+            COPY_DEPTH_FROM_PARENT,
+            window,
+            root,
+            -100,
+            -100,
+            1,
+            1,
+            0,
+            WindowClass::INPUT_ONLY,
+            COPY_FROM_PARENT,
+            &CreateWindowAux::new(),
+        )
+        .ok()?;
+        let mut message = b"remove: ID=\"".to_vec();
+        for &byte in id.as_bytes() {
+            if matches!(byte, b'"' | b'\\') {
+                message.push(b'\\');
+            }
+            message.push(byte);
+        }
+        message.extend_from_slice(b"\"\0");
+        for (i, chunk) in message.chunks(20).enumerate() {
+            let mut data = [0u8; 20];
+            data[..chunk.len()].copy_from_slice(chunk);
+            let event = x11rb::protocol::xproto::ClientMessageEvent::new(
+                8,
+                window,
+                if i == 0 { begin } else { more },
+                data,
+            );
+            conn.send_event(false, root, EventMask::PROPERTY_CHANGE, event).ok()?;
+        }
+        conn.destroy_window(window).ok()?;
+        conn.flush().ok()
+    };
+    let _ = send();
 }
 
 /// Whether a compositing manager runs on the default X screen, so that windows show their alpha.

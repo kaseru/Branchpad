@@ -187,6 +187,7 @@ version = "0.31"
 version = "0.32"
 features = [
     "client",
+    "staging",
     "unstable",
 ]
 default-features = false

@@ -54,4 +54,11 @@ Bản gốc: crate `cpui` 0.1.4 trên crates.io, dùng qua `[patch.crates-io]` t
   mỗi nấc bánh xe chuột cuộn `viewport^(2/3)` điểm ảnh như GTK (vùng cao 1200 ≈ 113, 400 ≈ 54, 120 ≈ 24; tối thiểu
   20). Bản gốc cố định 40 mỗi nấc, trình soạn / diff to cuộn chậm hơn hẳn app khác trên GNOME. Trackpad không đổi.
 
+- `src/native.rs` (`set_activation_token`) + `src/app/view.rs` (`attributes`) + `src/platform.rs` (`focus_window`) +
+  `src/platform/linux/wayland.rs` (`activate`) + `src/platform/linux.rs` (`startup_complete_x11`) + `Cargo.toml`
+  (`wayland-protocols` thêm `staging`): Linux dùng token kích hoạt desktop cấp khi mở app / mở file
+  (`XDG_ACTIVATION_TOKEN`, `DESKTOP_STARTUP_ID`). Cửa sổ chính tạo kèm token; tạo rồi thì `Ui::focus_window` dùng
+  nó (Wayland `xdg_activation_v1.activate`, X11 tin `remove: ID=…`). Bản gốc không đọc token: GNOME hiện con trỏ
+  "đang mở" tới khi hết giờ chờ, và trên Wayland cửa sổ đang chạy không lên trước được khi mở file từ chỗ khác.
+
 Lên phiên bản cpui mới: bỏ patch nếu bản mới đã có giới hạn frame, không thì chép lại các chỗ `[Branchpad]`.

@@ -418,6 +418,13 @@ impl View {
             if let Some(id) = app_id.map(str::to_owned).or_else(executable) {
                 attributes = attributes.with_name(id.clone(), id);
             }
+            // [Branchpad] Token kích hoạt của desktop (`cpui::set_activation_token`): cửa sổ nhận focus và desktop
+            // thôi hiện con trỏ "đang mở".
+            if let Some(token) = crate::native::take_activation_token() {
+                use winit::platform::startup_notify::WindowAttributesExtStartupNotify;
+                use winit::window::ActivationToken;
+                attributes = attributes.with_activation_token(ActivationToken::from_raw(token));
+            }
         }
         #[cfg(target_arch = "wasm32")]
         let attributes = platform::web::attach(attributes, options.canvas.as_deref());

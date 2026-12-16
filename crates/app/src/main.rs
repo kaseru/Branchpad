@@ -289,9 +289,12 @@ fn main() -> Result<(), cpui::Error> {
     }
     // Đường dẫn tuyệt đối: tiến trình nhận (đang chạy hoặc tách khỏi terminal) có thư mục hiện tại khác.
     let paths: Vec<PathBuf> = paths.into_iter().map(|p| std::path::absolute(&p).unwrap_or(p)).collect();
-    // Linux: app đang chạy thì gửi đường dẫn sang cho nó rồi thoát, không mở cửa sổ thứ hai.
+    // Linux: app đang chạy thì gửi đường dẫn (và token kích hoạt của desktop) sang cho nó rồi thoát, không mở cửa
+    // sổ thứ hai. Token phải có cửa sổ dùng, không thì GNOME hiện con trỏ "đang mở" tới khi hết giờ chờ.
     #[cfg(target_os = "linux")]
-    if snap.is_none() && single_instance::forward(&paths) {
+    let activation = single_instance::take_activation_token();
+    #[cfg(target_os = "linux")]
+    if snap.is_none() && single_instance::forward(&paths, activation.as_deref()) {
         return Ok(());
     }
     if snap.is_none() && detach_from_terminal(&all) {
@@ -300,6 +303,9 @@ fn main() -> Result<(), cpui::Error> {
     #[cfg(target_os = "linux")]
     if snap.is_none() {
         single_instance::listen();
+        if let Some(token) = activation {
+            cpui::set_activation_token(token);
+        }
     }
     // Thư mục mở thành tab repo; file mở trong trình soạn (của repo chứa nó, không thì repo đang chọn) như
     // file hệ điều hành gửi tới, để repo của lần trước vẫn được mở lại.

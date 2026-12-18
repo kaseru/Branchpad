@@ -30,6 +30,7 @@
   "agent.images.pick": "Attach",
   "agent.images.remove": "Remove image",
   "agent.images.save_failed": "Cannot save the pasted image: {e}",
+  "agent.images.bmp_failed": "Cannot convert this BMP image to PNG for the AI (unsupported or damaged file).",
   "agent.images.title": "Images",
   "agent.input.placeholder": "e.g. Fix the crash when the list is empty",
   "agent.log.failed": "{n} failed",

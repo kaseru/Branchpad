@@ -7,6 +7,7 @@
 //! Chạy: `cargo run --release -p branchpad-chat -- /đường/dẫn/repo`.
 //! Dùng làm thư viện: [`ChatApp::show`] vẽ khung chat trong một vùng của app khác (panel AI của `crates/app`).
 
+pub mod bmp;
 // Chữ trên giao diện dùng chung với app (`crates/app/locales`, key `agent.*`).
 #[path = "../../app/src/i18n.rs"]
 pub mod i18n;
@@ -524,11 +525,16 @@ impl ChatApp {
         std::mem::take(&mut self.finished_turns)
     }
 
-    /// Thêm ảnh đính kèm; file không phải ảnh thì báo.
+    /// Thêm ảnh đính kèm; file không phải ảnh thì báo. BMP đổi sang PNG trong thư mục đính kèm (AI không đọc được BMP).
     pub fn attach(&mut self, paths: Vec<PathBuf>) {
         let (ok, bad): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| session::is_image_file(p));
         self.image_error = (!bad.is_empty()).then(|| t!("agent.images.not_image").to_string());
+        let dir = agent_history::attachments_dir().unwrap_or_else(std::env::temp_dir);
         for p in ok {
+            let Some(p) = bmp::attachable(&p, &dir) else {
+                self.image_error = Some(t!("agent.images.bmp_failed").to_string());
+                continue;
+            };
             if !self.images.contains(&p) {
                 self.images.push(p);
             }

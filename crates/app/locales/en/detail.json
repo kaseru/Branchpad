@@ -37,6 +37,8 @@
   "detail.file.unstage": "Unstage file",
   "detail.history.title": "History: {path} ({n} commits)",
   "detail.hunk.discard": "Discard hunk",
+  "detail.image.after": "After",
+  "detail.image.before": "Before",
   "detail.hunk.stage": "Stage hunk",
   "detail.hunk.unstage": "Unstage hunk",
   "detail.loading": "Loading…",

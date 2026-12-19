@@ -4,6 +4,7 @@
 //! Ảnh vừa khung thì hiện đúng cỡ (1 điểm ảnh = 1 điểm logic), lớn hơn thì thu nhỏ cho vừa, giữ tỉ lệ.
 //! Nền ô cờ để thấy phần trong suốt; thanh trạng thái ghi loại · kích thước · dung lượng.
 
+use std::cell::Cell;
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -32,19 +33,23 @@ pub struct ImageView {
     dims: (u32, u32),
     bytes: u64,
     /// Cỡ khung xem ở khung hình trước (để tính cỡ ảnh vừa khung).
-    area: (f32, f32),
+    area: Cell<(f32, f32)>,
 }
 
 impl ImageView {
     pub fn load(path: &Path) -> ImageView {
-        let bytes = std::fs::read(path).unwrap_or_default();
-        let svg = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) || looks_like_svg(&bytes);
-        let (kind, decoded) = if svg { ("SVG", render_svg(&bytes)) } else { decode(&bytes) };
+        ImageView::from_bytes(path, &std::fs::read(path).unwrap_or_default())
+    }
+
+    /// Ảnh từ nội dung có sẵn (bản ở một commit / index); `path` chỉ để biết đuôi file.
+    pub fn from_bytes(path: &Path, bytes: &[u8]) -> ImageView {
+        let svg = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) || looks_like_svg(bytes);
+        let (kind, decoded) = if svg { ("SVG", render_svg(bytes)) } else { decode(bytes) };
         let (bitmap, natural, dims) = match decoded {
             Some((bmp, natural, dims)) => (Some(bmp), natural, dims),
             None => (None, (0.0, 0.0), (0, 0)),
         };
-        ImageView { bitmap, natural, kind, dims, bytes: bytes.len() as u64, area: (0.0, 0.0) }
+        ImageView { bitmap, natural, kind, dims, bytes: bytes.len() as u64, area: Cell::new((0.0, 0.0)) }
     }
 
     /// Dòng thanh trạng thái: "PNG · 1200 × 800 · 34.5 KB".
@@ -56,7 +61,7 @@ impl ImageView {
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui<'_>) {
+    pub fn show(&self, ui: &mut Ui<'_>) {
         let p = style::pal(ui);
         let Some(bmp) = self.bitmap.clone() else {
             ui.column().fill().items_center().justify_center().children(|ui| {
@@ -64,7 +69,7 @@ impl ImageView {
             });
             return;
         };
-        let (w, h) = fit(self.natural, self.area, 24.0);
+        let (w, h) = fit(self.natural, self.area.get(), 24.0);
         let (_, r) = ui.column().fill().items_center().justify_center().bg(p.card).children_with_response(|ui| {
             ui.stack().size(w, h).border(1, p.border).children(|ui| {
                 ui.canvas(w, h).paint(|pt| checker(pt, w, h));
@@ -72,7 +77,7 @@ impl ImageView {
             });
         });
         let a = r.rect();
-        self.area = (a.w, a.h);
+        self.area.set((a.w, a.h));
     }
 }
 

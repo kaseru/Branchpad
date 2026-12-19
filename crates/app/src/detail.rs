@@ -2,6 +2,7 @@
 //! bỏ theo đoạn), stash, lịch sử một file, blame, xử lý xung đột theo khối, rebase tương tác.
 
 use std::cell::{Cell, RefCell};
+use std::path::Path;
 
 use branchpad_core::git::{
     conflict_count, parse_conflicts, resolve, BlameLine, ChangedFile, Commit, CommitDetail, ConflictPart, FileDiff,
@@ -9,6 +10,7 @@ use branchpad_core::git::{
 };
 use cpui::{IconName, Rect, Sizing, Ui};
 
+use crate::image_view::{self, ImageView};
 use crate::repo::{Confirm, Prompt, RepoTab};
 use crate::sidebar::split_path;
 use crate::style::{self, file_icon, status_color, Pal, SM, XS};
@@ -43,6 +45,9 @@ type Line = (u32, u32, u32);
 /// dòng diff tách thành nhiều dòng hiển thị, dựng lại khi số ký tự mỗi dòng đổi.
 pub struct DiffView {
     rows: Vec<Row>,
+    /// File ảnh (diff git chỉ ghi "binary"): ảnh trước / sau để xem thay cho dòng diff. `None` một bên: file mới
+    /// thêm / đã xoá.
+    images: Option<(Option<ImageView>, Option<ImageView>)>,
     width: Cell<f32>,
     /// (số ký tự mỗi dòng, các dòng hiển thị).
     wrap: RefCell<(usize, Vec<Line>)>,
@@ -71,7 +76,26 @@ impl DiffView {
         if rows.is_empty() {
             rows.push(Row::Note(t!("detail.empty.no_changes").into()));
         }
-        Self { rows, width: Cell::new(0.0), wrap: RefCell::new((usize::MAX, Vec::new())) }
+        Self { rows, images: None, width: Cell::new(0.0), wrap: RefCell::new((usize::MAX, Vec::new())) }
+    }
+
+    /// Diff một file ảnh nhị phân: đọc bản trước (`old`, theo đường dẫn cũ) và bản sau (`new`, đường dẫn mới) để
+    /// hiện ảnh. File không phải ảnh, hoặc diff là chữ (SVG đổi nội dung) thì như `new`.
+    pub fn with_images(diffs: &[FileDiff], old: impl Fn(&str) -> Option<Vec<u8>>, new: impl Fn(&str) -> Option<Vec<u8>>) -> Self {
+        let mut view = Self::new(diffs);
+        if let [d] = diffs {
+            if d.binary && image_view::is_image(Path::new(d.path())) {
+                let load = |p: &Option<String>, read: &dyn Fn(&str) -> Option<Vec<u8>>| {
+                    let p = p.as_deref()?;
+                    Some(ImageView::from_bytes(Path::new(p), &read(p)?))
+                };
+                let pair = (load(&d.old_path, &old), load(&d.new_path, &new));
+                if pair.0.is_some() || pair.1.is_some() {
+                    view.images = Some(pair);
+                }
+            }
+        }
+        view
     }
 
     /// Dòng hiển thị khi mỗi dòng chứa được `cols` ký tự.
@@ -144,7 +168,13 @@ impl Detail {
         }
         match repo.working_diff(&path, side) {
             Ok(diffs) => {
-                let diff = DiffView::new(&diffs);
+                let disk = |p: &str| std::fs::read(repo.workdir().join(p)).ok();
+                let index = |p: &str| repo.show_file("", p).ok();
+                let diff = match side {
+                    WorkingSide::Unstaged => DiffView::with_images(&diffs, index, disk),
+                    WorkingSide::Staged => DiffView::with_images(&diffs, |p| repo.show_file("HEAD", p).ok(), index),
+                    WorkingSide::Untracked => DiffView::with_images(&diffs, |_| None, disk),
+                };
                 Detail::Working { path, side, diffs, diff }
             }
             Err(e) => Detail::Error(e.to_string()),
@@ -170,14 +200,15 @@ impl Detail {
         };
         let files = repo.commit_files(id, info.parents.first().map(String::as_str)).unwrap_or_default();
         let selected = files.first().map(|f| f.path.clone());
-        let diff = selected.as_ref().map(|p| DiffView::new(&repo.commit_diff(id, info.parents.first().map(String::as_str), p).unwrap_or_default()));
+        let parent = info.parents.first().map(String::as_str);
+        let diff = selected.as_ref().map(|p| commit_view(repo, id, parent, p));
         Detail::Commit { info, files, selected, diff }
     }
 
     pub fn stash(repo: &Repo, name: String) -> Self {
         let files = repo.stash_files(&name).unwrap_or_default();
         let selected = files.first().map(|f| f.path.clone());
-        let diff = selected.as_ref().map(|p| DiffView::new(&repo.stash_diff(&name, p).unwrap_or_default()));
+        let diff = selected.as_ref().map(|p| stash_view(repo, &name, p));
         Detail::Stash { name, files, selected, diff }
     }
 
@@ -280,23 +311,23 @@ impl RepoTab {
     }
 
     fn select_file(&mut self, path: String) {
-        type Job = Box<dyn FnOnce(&Repo) -> Vec<FileDiff> + Send>;
+        type Job = Box<dyn FnOnce(&Repo) -> DiffView + Send>;
         let (owner, job): (String, Job) = match &mut self.detail {
             Detail::Commit { info, selected, diff, .. } => {
                 *selected = Some(path.clone());
                 *diff = None;
                 let (id, parent, p) = (info.id.clone(), info.parents.first().cloned(), path.clone());
-                (info.id.clone(), Box::new(move |r| r.commit_diff(&id, parent.as_deref(), &p).unwrap_or_default()))
+                (info.id.clone(), Box::new(move |r| commit_view(r, &id, parent.as_deref(), &p)))
             }
             Detail::Stash { name, selected, diff, .. } => {
                 *selected = Some(path.clone());
                 *diff = None;
                 let (n, p) = (name.clone(), path.clone());
-                (name.clone(), Box::new(move |r| r.stash_diff(&n, &p).unwrap_or_default()))
+                (name.clone(), Box::new(move |r| stash_view(r, &n, &p)))
             }
             _ => return,
         };
-        self.detail_loader.spawn(&self.repo, move |r| Loaded::Diff { owner, path, diff: DiffView::new(&job(r)) });
+        self.detail_loader.spawn(&self.repo, move |r| Loaded::Diff { owner, path, diff: job(r) });
     }
 
     /// Nhận kết quả đọc ở luồng nền; kết quả không còn khớp khung đang xem thì bỏ.
@@ -549,6 +580,41 @@ impl RepoTab {
     }
 }
 
+/// Diff một file của commit `id` (so với `parent`, commit đầu thì so với cây rỗng), kèm ảnh trước / sau.
+fn commit_view(repo: &Repo, id: &str, parent: Option<&str>, path: &str) -> DiffView {
+    let diffs = repo.commit_diff(id, parent, path).unwrap_or_default();
+    DiffView::with_images(&diffs, |p| parent.and_then(|b| repo.show_file(b, p).ok()), |p| repo.show_file(id, p).ok())
+}
+
+/// Diff một file của stash `name` (so với commit gốc `name^1`), kèm ảnh trước / sau.
+fn stash_view(repo: &Repo, name: &str, path: &str) -> DiffView {
+    let diffs = repo.stash_diff(name, path).unwrap_or_default();
+    DiffView::with_images(&diffs, |p| repo.show_file(&format!("{name}^1"), p).ok(), |p| repo.show_file(name, p).ok())
+}
+
+/// Ảnh trước / sau cạnh nhau (một bên khi file mới thêm / đã xoá), dưới mỗi ảnh ghi loại · cỡ · dung lượng.
+fn image_compare(ui: &mut Ui<'_>, p: &Pal, old: Option<&ImageView>, new: Option<&ImageView>) {
+    let both = old.is_some() && new.is_some();
+    ui.row().fill().children(|ui| {
+        for (i, (img, label)) in [(old, t!("detail.image.before")), (new, t!("detail.image.after"))].into_iter().enumerate() {
+            let Some(img) = img else { continue };
+            if both && i == 1 {
+                ui.column().w(1).h_fill().bg(p.border).children(|_| {});
+            }
+            ui.column().w_fill().h_fill().children(|ui| {
+                ui.row().w_fill().h(style::row_h()).px(12).gap(8).items_center().children(|ui| {
+                    if both {
+                        ui.text(label).text_size(XS).font_bold().text_color(if i == 0 { p.danger } else { p.success });
+                    }
+                    ui.spacer();
+                    ui.text(img.status()).text_size(XS).muted();
+                });
+                img.show(ui);
+            });
+        }
+    });
+}
+
 /// Vòng xoay + chữ giữa khung trong lúc đọc.
 pub fn loading(ui: &mut Ui<'_>, text: &str) {
     ui.column().fill().items_center().justify_center().gap(8).children(|ui| {
@@ -748,6 +814,10 @@ fn files_and_diff(ui: &mut Ui<'_>, p: &Pal, files: &[ChangedFile], selected: &Op
 /// đoạn nền info 0.08 có nút Stage / Discard / Unstage hunk (chỉ diff file đang làm, `side`). Dòng dài xuống
 /// dòng; chuột phải một dòng để chép.
 fn diff_list(ui: &mut Ui<'_>, p: &Pal, diff: &DiffView, side: Option<WorkingSide>, acts: &mut Vec<Act>) {
+    if let Some((old, new)) = &diff.images {
+        image_compare(ui, p, old.as_ref(), new.as_ref());
+        return;
+    }
     let mono = style::mono(DIFF_FONT);
     let sign_f = style::mono(DIFF_FONT).bold();
     let char_w = CHAR_W.with(Cell::get);
@@ -935,6 +1005,75 @@ pub(crate) mod tests {
         let d = FileDiff { old_path: Some("old.rs".into()), new_path: Some("new.rs".into()), ..Default::default() };
         let v = DiffView::new(&[d]);
         assert!(matches!(&v.rows[0], Row::File(t) if t == "old.rs → new.rs"));
+    }
+
+    /// BMP 24 bit `w`×`h` một màu (b, g, r).
+    fn solid_bmp(w: u32, h: u32, bgr: [u8; 3]) -> Vec<u8> {
+        let stride = (w * 3).div_ceil(4) * 4;
+        let mut b = b"BM".to_vec();
+        b.extend((54 + stride * h).to_le_bytes());
+        b.extend([0u8; 4]);
+        b.extend(54u32.to_le_bytes());
+        for v in [40u32, w, h] {
+            b.extend(v.to_le_bytes());
+        }
+        b.extend(1u16.to_le_bytes());
+        b.extend(24u16.to_le_bytes());
+        b.extend([0u8; 24]);
+        for _ in 0..h {
+            let mut row: Vec<u8> = (0..w).flat_map(|_| bgr).collect();
+            row.resize(stride as usize, 0);
+            b.extend(row);
+        }
+        b
+    }
+
+    fn images(d: &Detail) -> (bool, bool) {
+        let diff = match d {
+            Detail::Working { diff, .. } => diff,
+            Detail::Commit { diff: Some(diff), .. } => diff,
+            _ => panic!("diff expected"),
+        };
+        let (o, n) = diff.images.as_ref().expect("image preview");
+        (o.as_ref().is_some_and(|i| i.bitmap.is_some()), n.as_ref().is_some_and(|i| i.bitmap.is_some()))
+    }
+
+    /// File ảnh (diff git chỉ ghi "binary"): hiện ảnh trước / sau. Ảnh để soát:
+    /// `BP_IMGDIFF_SNAP=/tmp/id cargo test -p branchpad image_diff` (ra id-modified.png, id-new.png).
+    #[test]
+    fn image_diff_shows_pictures() {
+        let dir = temp_repo("image-diff");
+        std::fs::write(dir.join("c.bmp"), solid_bmp(120, 80, [0, 0, 220])).unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-q", "-m", "img"]);
+        let repo = Repo::open(&dir).unwrap();
+        std::fs::write(dir.join("c.bmp"), solid_bmp(160, 100, [200, 120, 0])).unwrap();
+        std::fs::write(dir.join("c2.bmp"), solid_bmp(90, 120, [0, 180, 0])).unwrap();
+        let modified = Detail::working(&repo, "c.bmp".into(), WorkingSide::Unstaged);
+        assert_eq!(images(&modified), (true, true), "before and after");
+        let added = Detail::working(&repo, "c2.bmp".into(), WorkingSide::Untracked);
+        assert_eq!(images(&added), (false, true), "new file: after only");
+        git(&dir, &["add", "c.bmp"]);
+        assert_eq!(images(&Detail::working(&repo, "c.bmp".into(), WorkingSide::Staged)), (true, true), "staged");
+        let id = git(&dir, &["rev-parse", "HEAD"]).trim().to_string();
+        assert_eq!(images(&Detail::commit(&repo, &id)), (false, true), "commit adding the image");
+        // File chữ vẫn là diff dòng.
+        std::fs::write(dir.join("a.txt"), "x\n").unwrap();
+        let Detail::Working { diff, .. } = Detail::working(&repo, "a.txt".into(), WorkingSide::Unstaged) else { panic!() };
+        assert!(diff.images.is_none());
+        if let Ok(out) = std::env::var("BP_IMGDIFF_SNAP") {
+            use crate::workspace::Workspace;
+            let mut app = Workspace::new(branchpad_core::Settings::default(), vec![dir.clone()]);
+            let mut target = cpui::Offscreen::new(1400.0, 820.0, 1.0).unwrap();
+            cpui::Context::new(cpui::Theme::dark()).frame(&mut target, &mut app);
+            git(&dir, &["reset", "-q"]);
+            for (name, path, side) in [("modified", "c.bmp", WorkingSide::Unstaged), ("new", "c2.bmp", WorkingSide::Untracked)] {
+                app.tabs[0].detail = Detail::working(&app.tabs[0].repo, path.into(), side);
+                let file = format!("{out}-{name}.png");
+                branchpad_chat::snapshot::render_with(&mut app, 1400.0, 820.0, cpui::Theme::dark(), Path::new(&file), |_| false).unwrap();
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Bấm file xung đột: khung xử lý theo khối; chọn Both, lưu, file đúng nội dung và đã stage.

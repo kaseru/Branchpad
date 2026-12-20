@@ -70,6 +70,8 @@ pub struct Workspace {
     tab_close_hover: Option<usize>,
     /// Nút cửa sổ (Linux) đang trỏ chuột ở khung trước.
     title_hover: Option<crate::title_buttons::TitleButton>,
+    /// Hẹn tắt máy khi AI chạy xong (nút nguồn trên thanh tab repo).
+    shutdown: crate::shutdown::AutoShutdown,
 }
 
 impl Workspace {
@@ -104,6 +106,7 @@ impl Workspace {
             tab_drop_hint: None,
             tab_close_hover: None,
             title_hover: None,
+            shutdown: Default::default(),
         }
     }
 
@@ -382,6 +385,73 @@ impl Workspace {
         }
     }
 
+    /// Hẹn tắt máy: AI xong hết thì mở hộp đếm ngược (Huỷ / Tắt ngay), hết giờ thì tắt máy.
+    fn shutdown_dialog(&mut self, ui: &mut Ui<'_>) {
+        use crate::shutdown::Step;
+        const ID: &str = "auto-shutdown";
+        if let Some(rx) = &self.shutdown.pending {
+            match rx.try_recv() {
+                Ok(result) => {
+                    self.shutdown.pending = None;
+                    if let Err(e) = result {
+                        self.quit_confirmed = false;
+                        self.errors.push(t!("workspace.shutdown.failed", error = e));
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => ui.request_repaint_after(std::time::Duration::from_millis(200)),
+                Err(mpsc::TryRecvError::Disconnected) => self.shutdown.pending = None,
+            }
+        }
+        let running = !self.running_ai().is_empty();
+        let opened = self.shutdown.dialog_opened;
+        let left = match self.shutdown.step(running, std::time::Instant::now()) {
+            Step::Counting(left) => left,
+            step => {
+                if opened {
+                    self.shutdown.dialog_opened = false;
+                    ui.close_dialog(ID);
+                }
+                if step == Step::Fire {
+                    self.power_off();
+                }
+                return;
+            }
+        };
+        if !opened {
+            ui.open_dialog(ID);
+            self.shutdown.dialog_opened = true;
+        }
+        ui.request_repaint_after(std::time::Duration::from_millis(250));
+        let unsaved = self.tabs.iter().flat_map(|t| t.editor.tabs.iter()).filter(|t| t.dirty()).count();
+        let mut detail = t!("workspace.shutdown.detail").to_string();
+        if unsaved > 0 {
+            detail = format!("{detail}\n\n{}", t!("workspace.shutdown.unsaved", count = unsaved));
+        }
+        let dialog = ui
+            .alert_dialog(ID, t!("workspace.shutdown.title", seconds = left))
+            .description(detail)
+            .cancel(t!("common.cancel"))
+            .confirm(t!("workspace.shutdown.confirm"))
+            .danger();
+        if dialog.confirmed() {
+            self.shutdown.dialog_opened = false;
+            self.power_off();
+        } else if opened && !ui.is_dialog_open(ID) {
+            // Bấm Huỷ / Esc: thôi hẹn.
+            self.shutdown.dialog_opened = false;
+            self.shutdown.cancel();
+        }
+    }
+
+    /// Lưu trạng thái ngay rồi chạy lệnh tắt máy (lỗi thì báo ở dải lỗi, app vẫn mở).
+    fn power_off(&mut self) {
+        self.saved_at = None;
+        self.save_state();
+        // Hệ điều hành xin đóng app lúc tắt máy: không hỏi lại.
+        self.quit_confirmed = true;
+        self.shutdown.fire();
+    }
+
     /// Ghi repo đang mở, repo đang chọn và trạng thái từng repo vào `settings-cpui.json` khi có thay đổi
     /// (kiểm tra tối đa 2 lần / giây). File riêng để chạy song song với bản GPUI không ghi đè nhau.
     fn save_state(&mut self) {
@@ -531,6 +601,16 @@ impl Workspace {
                 ui.button("").icon(IconName::Plus).small().ghost().tooltip(t!("workspace.open_folder.tooltip", keys = crate::i18n::keys("mod-o"))).action(Command::OpenFolder);
             });
             ui.row().w(8).children(|_| {});
+            // Hẹn tắt máy: chỉ hiện khi có AI đang chạy (hoặc đã hẹn), sáng màu nhấn khi đã hẹn.
+            let armed = self.shutdown.armed;
+            if armed || self.tabs.iter().any(|t| t.ai_running()) {
+                let tip = if armed { t!("workspace.shutdown.armed_tooltip") } else { t!("workspace.shutdown.tooltip") };
+                let b = ui.button("").icon(IconName::Power).small().tooltip(tip);
+                if (if armed { b.primary() } else { b.ghost() }).clicked() {
+                    self.shutdown.toggle();
+                }
+                ui.row().w(4).children(|_| {});
+            }
             ui.button("").icon(IconName::Settings).small().ghost().tooltip(t!("settings.open_tooltip", keys = crate::i18n::keys("mod-,"))).action(Command::OpenSettings);
             if !buttons.right.is_empty() {
                 ui.row().w(6).children(|_| {});
@@ -687,6 +767,7 @@ impl App for Workspace {
         self.handle_actions(ui);
         self.close_dialog(ui);
         self.quit_dialog(ui);
+        self.shutdown_dialog(ui);
         let changes = self.settings_view.show(ui, &mut self.settings);
         self.apply_settings(ui, changes);
         let mut close_errors = false;
@@ -1395,6 +1476,33 @@ mod tests {
         ctx.input.push_key(Key::Enter);
         ctx.frame(&mut target, &mut app);
         ctx.frame(&mut target, &mut app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Hẹn tắt máy khi AI không chạy: hộp đếm ngược mở ngay, Esc thì thôi hẹn (không tắt máy).
+    /// Ảnh để soát: `BP_SHUTDOWN_SNAP=/tmp/s.png cargo test -p branchpad shutdown_countdown`.
+    #[test]
+    fn shutdown_countdown_can_be_cancelled() {
+        let dir = std::env::temp_dir().join(format!("bp-shutdown-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::process::Command::new("git").arg("-C").arg(&dir).args(["init", "-q"]).output().unwrap();
+        let mut app = Workspace::new(Settings::default(), vec![dir.clone()]);
+        let mut target = Offscreen::new(1200.0, 800.0, 1.0).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        ctx.frame(&mut target, &mut app);
+        app.shutdown.toggle();
+        ui_frames(&mut ctx, &mut target, &mut app);
+        assert!(app.shutdown.dialog_opened, "countdown dialog shown");
+        if let Ok(out) = std::env::var("BP_SHUTDOWN_SNAP") {
+            let snap = target.snapshot();
+            branchpad_chat::snapshot::write_png(std::path::Path::new(&out), snap.width, snap.height, &snap.pixels).unwrap();
+        }
+        ctx.input.push_key(Key::Escape);
+        ui_frames(&mut ctx, &mut target, &mut app);
+        assert!(!app.shutdown.armed, "Esc cancels the shutdown");
+        assert!(!app.shutdown.dialog_opened);
+        assert!(app.shutdown.pending.is_none(), "never powered off");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

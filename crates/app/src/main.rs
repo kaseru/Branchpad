@@ -19,6 +19,7 @@ mod ops;
 mod repo;
 mod search;
 mod settings_view;
+mod shutdown;
 mod sidebar;
 #[cfg(target_os = "linux")]
 mod single_instance;

@@ -298,6 +298,10 @@ impl RepoTab {
         if let Some(e) = status_err {
             tab.note(e, true);
         }
+        // Mở app ở tab Changes: không hiện trình soạn (như khi bấm sang tab này).
+        if tab.side == SideTab::Changes {
+            tab.show_editor = false;
+        }
         let git = tab.repo.is_git();
         for (f, base) in bases {
             tab.editor.open(&f, true, move || crate::code::Base::from_head(base, git));
@@ -357,13 +361,14 @@ impl RepoTab {
         }
     }
 
-    /// Đổi mục cột trái. Sang Changes / All Commits mà trình soạn chưa mở file nào thì ẩn nó cho gọn.
+    /// Đổi mục cột trái. Sang Changes thì luôn ẩn trình soạn để diff có chỗ (bấm đúp file / Show editor vẫn mở
+    /// lại được); sang All Commits mà trình soạn chưa mở file nào thì ẩn nó cho gọn.
     pub fn switch_side(&mut self, tab: SideTab) {
         if !self.repo.is_git() && matches!(tab, SideTab::Changes | SideTab::Commits) {
             return;
         }
         self.side = tab;
-        if !matches!(tab, SideTab::Files | SideTab::Search) && self.editor.tabs.is_empty() {
+        if tab == SideTab::Changes || tab == SideTab::Commits && self.editor.tabs.is_empty() {
             self.show_editor = false;
         }
     }

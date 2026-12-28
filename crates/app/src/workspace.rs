@@ -1357,6 +1357,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Tab Files (cột giữa ẩn): file nhị phân mở dạng hex; file quá lớn thì thanh báo lỗi hiện dưới trình soạn.
+    /// Ảnh để soát: `BP_HEX_SNAP=/tmp/hex cargo test -p branchpad binary_files_open` (ra hex-ok.png, hex-err.png).
+    #[test]
+    fn binary_files_open() {
+        let dir = std::env::temp_dir().join(format!("bp-hex-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bytes: Vec<u8> = b"\0TFL3 wake word".iter().copied().chain((0..4000u32).map(|i| (i * 7) as u8)).collect();
+        std::fs::write(dir.join("wake.bin"), bytes).unwrap();
+        std::fs::File::create(dir.join("big.bin")).unwrap().set_len(21 * 1024 * 1024).unwrap();
+        let mut app = Workspace::new(Settings::default(), vec![dir.clone()]);
+        let mut target = Offscreen::new(1200.0, 760.0, 1.0).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        ctx.frame(&mut target, &mut app);
+        assert!(!app.tabs[0].center_visible());
+        for (name, out) in [("wake.bin", "ok"), ("big.bin", "err")] {
+            app.tabs[0].open_in_editor(&dir.join(name));
+            for _ in 0..3 {
+                ctx.frame(&mut target, &mut app);
+            }
+            assert_eq!(app.tabs[0].editor.tabs.len(), 1, "only wake.bin opens");
+            assert_eq!(app.tabs[0].message.is_some(), out == "err");
+            if let Ok(base) = std::env::var("BP_HEX_SNAP") {
+                branchpad_chat::snapshot::render_with(&mut app, 1200.0, 760.0, Theme::dark(), std::path::Path::new(&format!("{base}-{out}.png")), |_| false).unwrap();
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Nhiều tab repo trên cửa sổ hẹp: tab hiện đủ tên, dải tab cuộn tới tab đang chọn, nút Cài đặt vẫn trong cửa sổ.
     /// Ảnh để soát: `BP_TABS_SNAP=/tmp/tabs.png cargo test -p branchpad many_tabs_keep_settings_button`.
     #[test]

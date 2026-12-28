@@ -12,6 +12,7 @@ mod code;
 mod detail;
 mod editor;
 mod highlight;
+mod hex_view;
 mod image_view;
 mod history;
 mod jobs;

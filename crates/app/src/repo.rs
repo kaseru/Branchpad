@@ -788,7 +788,13 @@ impl RepoTab {
             ui.column().fill().overflow_hidden().children(|ui| match pane {
                 Pane::Side => tab.sidebar(ui),
                 Pane::Center => tab.center(ui),
-                Pane::Editor => tab.editor_pane_with_drop(ui),
+                Pane::Editor => {
+                    tab.editor_pane_with_drop(ui);
+                    // Thanh thông báo nằm ở cột giữa; cột đó ẩn (tab Files, Search) thì hiện ở đây, không thì mất lỗi.
+                    if !tab.center_visible() {
+                        tab.message_bar(ui);
+                    }
+                }
                 Pane::Agent => {
                     let p = style::pal(ui);
                     tab.chat.chrome = Some(branchpad_chat::view::Chrome {
@@ -969,7 +975,7 @@ impl RepoTab {
         }
     }
 
-    /// Thanh thông báo dưới cột giữa: đang chạy / lỗi / xong.
+    /// Thanh thông báo dưới cột giữa (dưới trình soạn khi cột giữa ẩn): đang chạy / lỗi / xong.
     fn message_bar(&mut self, ui: &mut Ui<'_>) {
         let p = style::pal(ui);
         let (text, icon, color, closable) = if let Some(b) = &self.jobs.busy {

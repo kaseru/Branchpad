@@ -11,6 +11,7 @@ use branchpad_core::{CompareKind, CompareLine};
 use cpui::{FileDialog, FileDialogOutcome, IconName, Rect, Sizing, Ui, Waker};
 
 use crate::code::{Base, CodeView};
+use crate::hex_view::HexView;
 use crate::image_view::{self, ImageView};
 use crate::style::{self, Pal};
 use crate::widgets::{fit, font, font_xs, icon_v, tab_close, text_v, CLOSE_HIT};
@@ -29,11 +30,17 @@ const OPEN_WAIT: Duration = if cfg!(test) { Duration::from_secs(5) } else { Dura
 /// Việc đọc ở luồng nền gửi về tab (theo số của tab).
 enum Load {
     /// Chữ của file / bản ở commit, hoặc lỗi đọc.
-    Text(Result<String, String>),
+    Text(Result<Content, String>),
     /// Bản gốc để đánh dấu dòng (HEAD).
     Base(Base),
     /// Các dòng của tab so sánh.
     Compare(Result<Vec<CompareLine>, String>),
+}
+
+/// Nội dung đọc được: chữ (sửa được) hoặc file nhị phân (xem dạng hex, chỉ đọc).
+enum Content {
+    Text(String),
+    Binary(Vec<u8>),
 }
 
 /// Tab đang kéo để đổi chỗ: (vị trí, tên).
@@ -53,6 +60,8 @@ pub struct FileTab {
     pub conflict: bool,
     /// File ảnh (PNG, JPEG, WebP, GIF, SVG, BMP, ICO): hiện ảnh thay cho trình soạn, `view` để trống, không lưu.
     pub image: Option<ImageView>,
+    /// File nhị phân: hiện dạng hex thay cho trình soạn, `view` để trống, không lưu.
+    hex: Option<HexView>,
     /// Tự lưu: phiên bản nội dung lần cuối thấy đổi và lúc đó.
     edited: Option<(u64, Instant)>,
     /// File mới chưa đặt tên ("Untitled-N", như VSCode): `path` chỉ là chỗ giữ, chưa có trên đĩa;
@@ -85,6 +94,7 @@ impl FileTab {
             dirty_cache: Cell::new((u64::MAX, false)),
             conflict: false,
             image: None,
+            hex: None,
             edited: None,
             untitled: false,
             rev: None,
@@ -107,8 +117,13 @@ impl FileTab {
         self.is_file() && !self.untitled
     }
 
+    /// Nội dung không nằm trong trình soạn chữ (ảnh, hex): `view` trống, không được so / lưu theo nó.
+    fn view_only(&self) -> bool {
+        self.image.is_some() || self.hex.is_some()
+    }
+
     pub fn dirty(&self) -> bool {
-        if self.loading || self.image.is_some() || !self.is_file() {
+        if self.loading || self.view_only() || !self.is_file() {
             return false;
         }
         let v = self.view.buf.version;
@@ -142,26 +157,36 @@ impl FileTab {
     }
 
     fn is_markdown(&self) -> bool {
-        self.compare.is_none() && self.image.is_none() && self.view.language() == "markdown"
+        self.compare.is_none() && !self.view_only() && self.view.language() == "markdown"
     }
 }
 
-/// Đọc file chữ (UTF-8). Quá lớn, có byte 0 hoặc không phải UTF-8 (Latin-1, Shift-JIS…) thì báo lỗi: lưu lại sẽ ghi
-/// hỏng file (như bản GPUI).
-fn read_text(path: &Path) -> Result<String, String> {
+/// Đọc file. Quá lớn thì báo lỗi.
+fn read_content(path: &Path) -> Result<Content, String> {
     let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
     if meta.len() > MAX_BYTES {
         return Err(t!("editor.error.too_large", path = path.display()));
     }
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    text_of(bytes, &name)
+    Ok(content_of(bytes))
 }
 
-fn text_of(bytes: Vec<u8>, name: &str) -> Result<String, String> {
-    match String::from_utf8(bytes) {
-        Ok(t) if !t.as_bytes().iter().take(8000).any(|b| *b == 0) => Ok(t),
-        _ => Err(t!("editor.error.binary", name = name)),
+/// Có byte 0 hoặc không phải UTF-8 (Latin-1, Shift-JIS…) thì coi là nhị phân: soạn như chữ rồi lưu sẽ hỏng file.
+fn content_of(bytes: Vec<u8>) -> Content {
+    if bytes.iter().take(8000).any(|b| *b == 0) {
+        return Content::Binary(bytes);
+    }
+    String::from_utf8(bytes).map_or_else(|e| Content::Binary(e.into_bytes()), Content::Text)
+}
+
+/// Đọc file chữ để so sánh; file nhị phân thì báo lỗi.
+fn read_text(path: &Path) -> Result<String, String> {
+    match read_content(path)? {
+        Content::Text(t) => Ok(t),
+        Content::Binary(_) => {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            Err(t!("editor.error.binary", name = name))
+        }
     }
 }
 
@@ -237,7 +262,7 @@ impl Editor {
             tab.loading = true;
             let p = path.to_path_buf();
             self.spawn(tab.id, move |send| {
-                send(Load::Text(read_text(&p)));
+                send(Load::Text(read_content(&p)));
                 send(Load::Base(base()));
             });
         }
@@ -279,7 +304,12 @@ impl Editor {
         let Some(i) = self.tabs.iter().position(|t| t.id == id) else { return };
         let tab = &mut self.tabs[i];
         match load {
-            Load::Text(Ok(text)) => {
+            Load::Text(Ok(Content::Binary(bytes))) => {
+                tab.hex = Some(HexView::new(bytes));
+                tab.goto = None;
+                tab.loading = false;
+            }
+            Load::Text(Ok(Content::Text(text))) => {
                 let mut view = CodeView::new(&text, &tab.path, Base::None);
                 view.read_only = tab.rev.is_some();
                 if let Some(line) = tab.goto.take() {
@@ -313,8 +343,7 @@ impl Editor {
         let mut tab = self.new_tab(path);
         tab.rev = Some(rev);
         tab.loading = true;
-        let name = tab.name();
-        self.spawn(tab.id, move |send| send(Load::Text(show().and_then(|b| text_of(b, &name)))));
+        self.spawn(tab.id, move |send| send(Load::Text(show().map(content_of))));
         let id = tab.id;
         self.tabs.push(tab);
         self.active = self.tabs.len() - 1;
@@ -329,7 +358,7 @@ impl Editor {
             self.activate(i);
             return;
         }
-        let open_text = |p: &Path| self.tabs.iter().find(|t| t.path == p && t.restorable() && !t.loading && t.image.is_none()).map(|t| t.view.buf.text());
+        let open_text = |p: &Path| self.tabs.iter().find(|t| t.path == p && t.restorable() && !t.loading && !t.view_only()).map(|t| t.view.buf.text());
         let (a, b) = (open_text(&left), open_text(&right));
         let mut tab = self.new_tab(key);
         tab.compare = Some((title, Vec::new()));
@@ -352,7 +381,7 @@ impl Editor {
 
     /// HEAD đổi (commit, checkout…): đọc lại bản gốc của các file đang mở ở luồng nền, so lại vạch dòng.
     pub fn refresh_bases(&mut self, base_of: impl Fn(&Path) -> Base + Send + 'static) {
-        let files: Vec<(u64, PathBuf)> = self.tabs.iter().filter(|t| t.restorable() && t.image.is_none()).map(|t| (t.id, t.path.clone())).collect();
+        let files: Vec<(u64, PathBuf)> = self.tabs.iter().filter(|t| t.restorable() && !t.view_only()).map(|t| (t.id, t.path.clone())).collect();
         let (tx, waker) = (self.tx.clone(), self.waker.clone());
         if files.is_empty() {
             return;
@@ -479,7 +508,7 @@ impl Editor {
 
     fn save_tab(&mut self, i: usize) -> Result<(), String> {
         let Some(tab) = self.tabs.get_mut(i) else { return Ok(()) };
-        if tab.image.is_some() || tab.loading || !tab.is_file() {
+        if tab.view_only() || tab.loading || !tab.is_file() {
             return Ok(());
         }
         if tab.untitled {
@@ -554,6 +583,19 @@ impl Editor {
                 tab.image = Some(ImageView::load(&tab.path));
                 continue;
             }
+            if tab.hex.is_some() {
+                match read_content(&tab.path) {
+                    Ok(Content::Binary(bytes)) => tab.hex = Some(HexView::new(bytes)),
+                    // Thành file chữ: chuyển sang trình soạn.
+                    Ok(Content::Text(text)) => {
+                        tab.hex = None;
+                        tab.view = CodeView::new(&text, &tab.path, Base::None);
+                        tab.set_saved(text.replace("\r\n", "\n"));
+                    }
+                    Err(_) => {}
+                }
+                continue;
+            }
             let Ok(text) = std::fs::read_to_string(&tab.path) else { continue };
             let disk = text.replace("\r\n", "\n");
             if disk == tab.saved {
@@ -610,7 +652,7 @@ impl RepoTab {
     /// Lệnh của trình soạn chạy được ở bất cứ đâu trong tab repo: Ctrl+G đến dòng.
     pub fn editor_actions(&mut self, ui: &mut Ui<'_>) {
         if ui.action(crate::Command::GotoLine) {
-            let tab = self.editor.tabs.get_mut(self.editor.active).filter(|t| !t.loading && t.compare.is_none() && t.image.is_none());
+            let tab = self.editor.tabs.get_mut(self.editor.active).filter(|t| !t.loading && t.compare.is_none() && !t.view_only());
             if let Some(tab) = tab {
                 tab.view.goto = Some(String::new());
                 self.reveal_editor();
@@ -650,6 +692,8 @@ impl RepoTab {
         }
         for e in ed.errors.drain(..) {
             self.message = Some((e, crate::repo::MsgKind::Error));
+            // Cột giữa (chứa thanh thông báo) đã vẽ xong ở khung hình này.
+            ui.request_repaint();
         }
         if loading {
             // Vòng xoay trên tab đang đọc.
@@ -941,10 +985,17 @@ fn tab_body(ui: &mut Ui<'_>, p: &Pal, tab: &mut FileTab, link: &mut Option<(Stri
         compare_view(ui, p, lines, tab.view.font_size);
         return false;
     }
-    if let Some(img) = tab.image.as_mut() {
+    let status = if let Some(img) = &tab.image {
         img.show(ui);
+        Some(img.status())
+    } else if let Some(hex) = &tab.hex {
+        hex.show(ui, p, tab.view.font_size);
+        Some(hex.status())
+    } else {
+        None
+    };
+    if let Some(status) = status {
         ui.separator();
-        let status = img.status();
         ui.row().w_fill().h(22).px(12).gap(8).items_center().children(|ui| {
             ui.spacer();
             ui.text(status).text_size(style::XS).muted();
@@ -1084,7 +1135,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// Đọc ở luồng nền: tab hiện ngay (đang đọc), đến dòng chờ đọc xong; file nhị phân báo lỗi, đóng tab.
+    /// Đọc ở luồng nền: tab hiện ngay (đang đọc), đến dòng chờ đọc xong; file nhị phân mở dạng hex, không lưu đè.
     #[test]
     fn opens_in_background() {
         let dir = temp_dir("bg");
@@ -1105,8 +1156,17 @@ mod tests {
         assert_eq!(ed.tabs[0].view.buf.cur.line, 2);
         assert!(!ed.tabs[0].dirty());
         ed.open(&dir.join("b.bin"), true, || Base::None);
-        assert_eq!(ed.tabs.len(), 1, "binary file not opened");
-        assert_eq!(ed.errors.len(), 1);
+        assert!(ed.errors.is_empty() && ed.tabs.len() == 2);
+        assert!(ed.tabs[1].hex.is_some() && !ed.tabs[1].dirty());
+        ed.save_active().unwrap();
+        assert_eq!(std::fs::read(dir.join("b.bin")).unwrap(), [0u8, 1, 2], "save does not overwrite");
+        // So sánh với file nhị phân đang mở: báo lỗi, không so với nội dung trống.
+        ed.open_compare(f.clone(), dir.join("b.bin"), "a ↔ b".into());
+        assert_eq!((ed.tabs.len(), ed.errors.len()), (2, 1));
+        // File trên đĩa thành chữ thì chuyển sang trình soạn.
+        std::fs::write(dir.join("b.bin"), "text\n").unwrap();
+        ed.reload_changed(&[dir.join("b.bin")]);
+        assert!(ed.tabs[1].hex.is_none() && ed.tabs[1].view.buf.text() == "text\n" && !ed.tabs[1].dirty());
         std::fs::remove_dir_all(&dir).ok();
     }
 

@@ -213,7 +213,7 @@ fn render_svg(bytes: &[u8]) -> Decoded {
     Some((Bitmap::from_rgba(pw, ph, rgba)?, natural, (sw.round() as u32, sh.round() as u32)))
 }
 
-fn human_size(n: u64) -> String {
+pub fn human_size(n: u64) -> String {
     match n {
         n if n < 1024 => format!("{n} B"),
         n if n < 1024 * 1024 => format!("{:.1} KB", n as f64 / 1024.0),

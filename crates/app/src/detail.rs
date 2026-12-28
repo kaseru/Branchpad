@@ -3,13 +3,15 @@
 
 use std::cell::{Cell, RefCell};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use branchpad_core::git::{
     conflict_count, parse_conflicts, resolve, BlameLine, ChangedFile, Commit, CommitDetail, ConflictPart, FileDiff,
     LineKind, LogQuery, Repo, Resolution, TodoAction, TodoItem, WorkingSide,
 };
-use cpui::{IconName, Rect, Sizing, Ui};
+use cpui::{CursorIcon, IconName, Key, Rect, Response, Sizing, Ui};
 
+use crate::buffer::is_word;
 use crate::image_view::{self, ImageView};
 use crate::repo::{Confirm, Prompt, RepoTab};
 use crate::sidebar::split_path;
@@ -41,6 +43,9 @@ pub enum Row {
 /// Dòng hiển thị của khung diff: (dòng diff, byte đầu, byte cuối).
 type Line = (u32, u32, u32);
 
+/// Vị trí trong diff: (dòng diff, byte trong chữ của dòng).
+type At = (usize, usize);
+
 /// Diff đã tách dòng để vẽ. Dòng dài xuống dòng theo bề rộng khung: danh sách chỉ có dòng cao bằng nhau nên mỗi
 /// dòng diff tách thành nhiều dòng hiển thị, dựng lại khi số ký tự mỗi dòng đổi.
 pub struct DiffView {
@@ -51,6 +56,11 @@ pub struct DiffView {
     width: Cell<f32>,
     /// (số ký tự mỗi dòng, các dòng hiển thị).
     wrap: RefCell<(usize, Vec<Line>)>,
+    /// Chữ đang bôi đen: (chỗ bắt đầu bấm, chỗ chuột tới).
+    sel: Cell<Option<(At, At)>>,
+    dragging: Cell<bool>,
+    /// Lần bấm trước (lúc, x, y, số lần liền nhau) để nhận bấm đúp / bấm ba lần.
+    last_click: Cell<Option<(Instant, f32, f32, u32)>>,
 }
 
 impl DiffView {
@@ -76,7 +86,69 @@ impl DiffView {
         if rows.is_empty() {
             rows.push(Row::Note(t!("detail.empty.no_changes").into()));
         }
-        Self { rows, images: None, width: Cell::new(0.0), wrap: RefCell::new((usize::MAX, Vec::new())) }
+        Self {
+            rows,
+            images: None,
+            width: Cell::new(0.0),
+            wrap: RefCell::new((usize::MAX, Vec::new())),
+            sel: Cell::new(None),
+            dragging: Cell::new(false),
+            last_click: Cell::new(None),
+        }
+    }
+
+    /// Chữ của dòng diff `i` (tên file, đầu đoạn, ghi chú không chọn được: rỗng).
+    fn line_text(&self, i: usize) -> &str {
+        match self.rows.get(i) {
+            Some(Row::Line { text, .. }) => text,
+            _ => "",
+        }
+    }
+
+    /// Vùng đang bôi đen theo thứ tự trên xuống; `None` khi rỗng.
+    fn selection(&self) -> Option<(At, At)> {
+        let (a, b) = self.sel.get()?;
+        (a != b).then(|| (a.min(b), a.max(b)))
+    }
+
+    /// Chữ đang bôi đen: chỉ nội dung code, không có số dòng, dấu +/− và dòng đầu đoạn.
+    fn selected_text(&self) -> Option<String> {
+        let (a, b) = self.selection()?;
+        let mut out: Vec<&str> = Vec::new();
+        for i in a.0..=b.0 {
+            let Row::Line { text, .. } = &self.rows[i] else { continue };
+            let from = if i == a.0 { a.1 } else { 0 };
+            let to = if i == b.0 { b.1 } else { text.len() };
+            out.push(&text[from..to]);
+        }
+        Some(out.join("\n")).filter(|t| !t.is_empty())
+    }
+
+    fn select_all(&self) {
+        let last = self.rows.len() - 1;
+        self.sel.set(Some(((0, 0), (last, self.line_text(last).len()))));
+    }
+
+    /// Bấm chuột ở `at`: một lần đặt chỗ bắt đầu (Shift thì nới vùng đang chọn), hai lần chọn từ, ba lần cả dòng.
+    fn press(&self, at: At, (x, y): (f32, f32), shift: bool) {
+        let now = Instant::now();
+        let clicks = match self.last_click.get() {
+            Some((t, px, py, n)) if now - t < Duration::from_millis(400) && (px - x).abs() < 4.0 && (py - y).abs() < 4.0 => n + 1,
+            _ => 1,
+        };
+        self.last_click.set(Some((now, x, y, clicks)));
+        self.dragging.set(clicks == 1);
+        let text = self.line_text(at.0);
+        self.sel.set(Some(match clicks {
+            1 => (self.sel.get().filter(|_| shift).map_or(at, |s| s.0), at),
+            2 => {
+                let (before, after) = text.split_at(at.1);
+                let a = before.trim_end_matches(is_word).len();
+                let b = text.len() - after.trim_start_matches(is_word).len();
+                ((at.0, a), (at.0, b))
+            }
+            _ => ((at.0, 0), (at.0, text.len())),
+        }));
     }
 
     /// Diff một file ảnh nhị phân: đọc bản trước (`old`, theo đường dẫn cũ) và bản sau (`new`, đường dẫn mới) để
@@ -812,7 +884,7 @@ fn files_and_diff(ui: &mut Ui<'_>, p: &Pal, files: &[ChangedFile], selected: &Op
 
 /// Khung diff (bản GPUI): cột số dòng 88 px (hai cột 44), dấu 16 px, nền xanh / đỏ 0.14, cột số 0.24; đầu
 /// đoạn nền info 0.08 có nút Stage / Discard / Unstage hunk (chỉ diff file đang làm, `side`). Dòng dài xuống
-/// dòng; chuột phải một dòng để chép.
+/// dòng; kéo chuột để bôi đen chữ, chép bằng Cmd/Ctrl+C hoặc chuột phải (không bôi đen gì thì chép cả dòng).
 fn diff_list(ui: &mut Ui<'_>, p: &Pal, diff: &DiffView, side: Option<WorkingSide>, acts: &mut Vec<Act>) {
     if let Some((old, new)) = &diff.images {
         image_compare(ui, p, old.as_ref(), new.as_ref());
@@ -830,6 +902,12 @@ fn diff_list(ui: &mut Ui<'_>, p: &Pal, diff: &DiffView, side: Option<WorkingSide
     let wrap = diff.wrapped(cols);
     let rows = &diff.rows;
     let mut copy = None;
+    let sel = diff.selection();
+    // Ô cao 0 giữ focus để nhận phím chép / chọn hết (danh sách chỉ dựng dòng đang thấy nên dòng không giữ được).
+    let keys: &[Key] = if sel.is_some() { &[Key::Copy, Key::SelectAll, Key::Escape] } else { &[Key::Copy, Key::SelectAll] };
+    let focus = ui.canvas(Sizing::FILL, 0).keys(keys).paint(|_| {});
+    let mut pressed = false;
+    let mut menu_used = false;
     let list = ui.list(wrap.1.len()).row_height(style::row_h()).fill().show(|ui, i| {
         let (ri, start, end) = wrap.1[i];
         match &rows[ri as usize] {
@@ -882,18 +960,55 @@ fn diff_list(ui: &mut Ui<'_>, p: &Pal, diff: &DiffView, side: Option<WorkingSide
                         text_v(pt, mono, 84.0 - pt.measure(mono, &n), h, &n, p.muted);
                         text_v(pt, sign_f, 92.0, h, sign, sc);
                     }
-                    text_v(pt, mono, TEXT_X, h, &text[start as usize..end as usize], p.fg);
+                    let (start, end) = (start as usize, end as usize);
+                    if let Some((a, b)) = sel.filter(|(a, b)| (a.0..=b.0).contains(&(ri as usize))) {
+                        let from = if a.0 == ri as usize { a.1.clamp(start, end) } else { start };
+                        let to = if b.0 == ri as usize { b.1.clamp(start, end) } else { end };
+                        // Vùng chọn sang dòng sau: tô thêm một mẩu cho ký tự xuống dòng (dòng trống cũng thấy).
+                        let tail = if b.0 > ri as usize && end == text.len() { char_w * 0.6 } else { 0.0 };
+                        let x = TEXT_X + pt.measure(mono, &text[start..from]);
+                        let sw = pt.measure(mono, &text[from..to]) + tail;
+                        if sw > 0.0 {
+                            pt.rect(Rect::new(x, 0.0, sw, h), p.primary.alpha(0.35));
+                        }
+                    }
+                    text_v(pt, mono, TEXT_X, h, &text[start..end], p.fg);
                 });
+                pressed |= r.pressed();
+                if r.hovered() {
+                    ui.set_cursor(CursorIcon::Text);
+                }
                 ui.context_menu(&r).children(|ui| {
                     if ui.menu_item(t!("actions.edit.copy")).icon(IconName::Copy).clicked() {
-                        copy = Some(text.clone());
+                        copy = Some(diff.selected_text().unwrap_or_else(|| text.clone()));
+                        menu_used = true;
+                    }
+                    if ui.menu_item(t!("actions.edit.select_all")).clicked() {
+                        diff.select_all();
+                        menu_used = true;
                     }
                 });
             }
         }
     });
+    select_with_mouse(ui, diff, &wrap.1, &list, &focus, pressed);
+    if menu_used {
+        ui.focus(&focus);
+    }
+    if ui.key_pressed_on(&focus, Key::SelectAll) {
+        diff.select_all();
+    }
+    if ui.key_pressed_on(&focus, Key::Copy) {
+        copy = diff.selected_text();
+    }
+    if ui.key_pressed_on(&focus, Key::Escape) {
+        diff.sel.set(None);
+    }
     if let Some(text) = copy {
         ui.copy_text(&text);
+    }
+    if diff.selection() != sel {
+        ui.request_repaint();
     }
     // Bề rộng / cỡ chữ đổi: dựng lại chỗ xuống dòng ở khung sau.
     let w = list.rect().w;
@@ -908,6 +1023,64 @@ fn diff_list(ui: &mut Ui<'_>, p: &Pal, diff: &DiffView, side: Option<WorkingSide
             ui.request_repaint();
         }
     }
+}
+
+/// Bấm / kéo chuột trong khung diff để bôi đen; kéo ra ngoài mép trên / dưới thì cuộn theo. `pressed`: chuột đang
+/// giữ trên một dòng code (không phải nút, thanh cuộn hay hộp thoại đè lên).
+fn select_with_mouse(ui: &mut Ui<'_>, diff: &DiffView, lines: &[Line], list: &Response, focus: &Response, pressed: bool) {
+    let (down, press, touch, shift) = (ui.input().down, ui.input().pressed, ui.input().touch, ui.input().shift);
+    // Màn cảm ứng: kéo là cuộn.
+    let start = press && pressed && !touch;
+    if !down {
+        diff.dragging.set(false);
+    }
+    let Some((x, y)) = ui.input().pointer.filter(|_| start || diff.dragging.get()) else { return };
+    let (v, scroll) = (list.rect(), ui.scroll_offset(list));
+    let row = (y.clamp(v.y, v.y + v.h) - v.y + scroll) / style::row_h();
+    let at = match lines.get(row as usize) {
+        Some(&(ri, a, b)) => {
+            let text = &diff.line_text(ri as usize)[a as usize..b as usize];
+            (ri as usize, a as usize + byte_at(ui, text, x - v.x - TEXT_X))
+        }
+        // Dưới dòng cuối.
+        None => (diff.rows.len() - 1, diff.line_text(diff.rows.len() - 1).len()),
+    };
+    if start {
+        diff.press(at, (x, y), shift);
+        ui.focus(focus);
+        return;
+    }
+    if let Some((from, _)) = diff.sel.get() {
+        diff.sel.set(Some((from, at)));
+    }
+    let out = if y < v.y { y - v.y } else { (y - v.y - v.h).max(0.0) };
+    if out != 0.0 {
+        // Càng xa mép cuộn càng nhanh; chuột đứng yên vẫn cuộn tiếp.
+        let step = (out * 0.3).clamp(-style::row_h(), style::row_h());
+        ui.set_scroll_offset(list, (scroll + step).max(0.0));
+        ui.request_repaint();
+    }
+}
+
+/// Ranh giới ký tự gần `x` nhất trong `text` (chữ đều của khung diff, `x` tính từ đầu chữ).
+fn byte_at(ui: &Ui<'_>, text: &str, x: f32) -> usize {
+    let mono = style::mono(DIFF_FONT);
+    let bounds: Vec<usize> = text.char_indices().map(|(i, _)| i).chain([text.len()]).collect();
+    let width = |i: usize| ui.font_system().measure(mono, &text[..bounds[i]]);
+    // Ranh giới đầu tiên nằm bên phải x, rồi so với ranh giới ngay trước nó.
+    let (mut lo, mut hi) = (0, bounds.len() - 1);
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if width(mid) < x {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    if lo > 0 && x - width(lo - 1) < width(lo) - x {
+        lo -= 1;
+    }
+    bounds[lo]
 }
 
 #[cfg(test)]
@@ -973,6 +1146,84 @@ pub(crate) mod tests {
         // "é" hai byte: cắt theo ký tự, không cắt giữa ký tự.
         assert_eq!(wrap_rows(&rows, 3), vec![(0, 0, 0), (1, 0, 3), (1, 3, 7), (1, 7, 9), (2, 0, 0)]);
         assert_eq!(wrap_rows(&rows, usize::MAX).len(), 3);
+    }
+
+    /// Bôi đen chữ trong khung diff qua vòng nhập liệu thật: kéo qua nhiều dòng, bấm đúp, chọn hết, kéo ra ngoài mép,
+    /// chép. Ảnh để soát: `BP_DIFFSEL_SNAP=/tmp/s.png cargo test -p branchpad selects_diff_text`.
+    #[test]
+    fn selects_diff_text() {
+        use cpui::{App, Context, Offscreen, Theme};
+        struct Host(DiffView);
+        impl App for Host {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                let p = style::pal(ui);
+                ui.column().fill().children(|ui| diff_list(ui, &p, &self.0, None, &mut Vec::new()));
+            }
+        }
+        let line = |kind, text: &str| Row::Line { kind, old: None, new: Some(1), text: text.into() };
+        let mut view = DiffView::new(&[]);
+        view.rows = vec![
+            line(LineKind::Context, "let tên = 1;"),
+            line(LineKind::Added, ""),
+            Row::Hunk { file: 0, hunk: 0, header: "@@".into() },
+            line(LineKind::Removed, "đổi tên hàm"),
+        ];
+        view.rows.extend((0..60).map(|i| line(LineKind::Context, &format!("line {i}"))));
+        let mut app = Host(view);
+        let mut target = Offscreen::new(600.0, 300.0, 1.0).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        for _ in 0..3 {
+            ctx.frame(&mut target, &mut app);
+        }
+        let cw = CHAR_W.with(Cell::get);
+        let at = |col: f32, row: f32| Some((TEXT_X + cw * col + 1.0, style::row_h() * (row + 0.5)));
+        let mut step = |ctx: &mut Context, app: &mut Host, pos, down: bool, was: bool| {
+            // Khung đầu chỉ dời chuột; phím để dành cho khung sau.
+            let keys = std::mem::take(&mut ctx.input.keys);
+            ctx.input.pointer = pos;
+            ctx.frame(&mut target, app);
+            ctx.input.keys = keys;
+            (ctx.input.pressed, ctx.input.released, ctx.input.down) = (down && !was, was && !down, down);
+            let clip = ctx.frame(&mut target, app).clipboard;
+            (ctx.input.pressed, ctx.input.released) = (false, false);
+            ctx.input.keys.clear();
+            clip
+        };
+        // Kéo từ "tên" ở dòng đầu tới sau "đổi": bỏ dòng đầu đoạn, giữ dòng trống.
+        step(&mut ctx, &mut app, at(4.0, 0.0), true, false);
+        step(&mut ctx, &mut app, at(3.0, 3.0), true, true);
+        step(&mut ctx, &mut app, at(3.0, 3.0), false, true);
+        if let Ok(out) = std::env::var("BP_DIFFSEL_SNAP") {
+            let mut shot = Offscreen::new(600.0, 300.0, 1.0).unwrap();
+            ctx.frame(&mut shot, &mut app);
+            let snap = shot.snapshot();
+            branchpad_chat::snapshot::write_png(Path::new(&out), snap.width, snap.height, &snap.pixels).unwrap();
+        }
+        ctx.input.push_key(Key::Copy);
+        assert_eq!(step(&mut ctx, &mut app, at(3.0, 3.0), false, false).as_deref(), Some("tên = 1;\n\nđổi"));
+        // Bấm đúp chọn một từ.
+        for _ in 0..2 {
+            step(&mut ctx, &mut app, at(5.0, 0.0), true, false);
+            step(&mut ctx, &mut app, at(5.0, 0.0), false, true);
+        }
+        assert_eq!(app.0.selected_text().as_deref(), Some("tên"));
+        // Bấm một chỗ khác: bỏ chọn; Cmd/Ctrl+A rồi Esc.
+        step(&mut ctx, &mut app, at(1.0, 4.0), true, false);
+        step(&mut ctx, &mut app, at(1.0, 4.0), false, true);
+        assert_eq!(app.0.selected_text(), None);
+        ctx.input.push_key(Key::SelectAll);
+        step(&mut ctx, &mut app, at(1.0, 4.0), false, false);
+        assert!(app.0.selected_text().is_some_and(|t| t.starts_with("let tên") && t.ends_with("line 59")));
+        ctx.input.push_key(Key::Escape);
+        step(&mut ctx, &mut app, at(1.0, 4.0), false, false);
+        assert_eq!(app.0.selected_text(), None);
+        // Kéo xuống dưới mép khung rồi giữ yên: cuộn theo tới cuối.
+        step(&mut ctx, &mut app, at(0.0, 0.0), true, false);
+        for _ in 0..200 {
+            step(&mut ctx, &mut app, Some((TEXT_X + 200.0, 400.0)), true, true);
+        }
+        step(&mut ctx, &mut app, Some((TEXT_X + 200.0, 400.0)), false, true);
+        assert!(app.0.selected_text().is_some_and(|t| t.ends_with("line 59")), "scrolled to the end");
     }
 
     /// File đổi trên đĩa (AI đang ghi): diff không đổi thì giữ nguyên khung, đổi thì khung mới giữ bề rộng cũ (không

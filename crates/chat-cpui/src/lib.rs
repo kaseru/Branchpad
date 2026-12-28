@@ -767,15 +767,22 @@ impl ChatApp {
         let s = &mut self.sessions[self.active];
         let running = s.is_running();
         let mut acts: Vec<view::Act> = Vec::new();
-        let (area, frame) = ui.column().w_fill().h_fill().children_with_response(|ui| {
+        // Vừa bấm nút cuộn xuống cuối ở khung hình trước.
+        let to_end = std::mem::take(&mut s.view.to_end);
+        let ((area, jump), frame) = ui.stack().w_fill().h_fill().children_with_response(|ui| {
         let (_, area) = ui.scroll().w_fill().h_fill().px(20).py(12).stick_to_end().children_with_response(|ui| {
             // Ảo hoá tự làm cho dòng cao thấp khác nhau (`ui.list` của CPUI chỉ nhận dòng cao bằng nhau):
             // chỉ dựng các dòng trong vùng nhìn thấy (± một màn), phần còn lại là khoảng trống đúng chiều cao.
             let rows = chat_rows(&s.items);
             let n = rows.len();
             // CPUI 0.1.4 trả kích thước 0×0 cho chính vùng cuộn: lấy kích thước từ khối bọc ngoài.
-            let offset = s.view.area.map_or(0.0, |a| ui.scroll_offset(&a));
             let (viewport, width) = s.view.frame.map_or((0.0, 0.0), |f| (f.rect().h, f.rect().w));
+            let offset = if to_end {
+                // Dựng sẵn các dòng cuối ngay khung hình này để nhảy tới không bị nháy trống.
+                (rows.iter().map(|r| s.view.height(r.0)).sum::<f32>() - viewport).max(0.0)
+            } else {
+                s.view.area.map_or(0.0, |a| ui.scroll_offset(&a))
+            };
             if width > 0.0 && (width - s.view.width).abs() > 0.5 {
                 // Đổi bề rộng: chiều cao cũ chỉ còn là ước lượng, đo lại khi dòng hiện ra.
                 if s.view.width > 0.0 {
@@ -800,7 +807,7 @@ impl ChatApp {
                     top += h;
                 }
                 // Đang ở cuối thì dựng tới dòng cuối (đang stream, dài ra) để vùng cuộn bám theo.
-                if s.view.area.is_some_and(|a| ui.is_scrolled_to_end(&a)) {
+                if to_end || s.view.area.is_some_and(|a| ui.is_scrolled_to_end(&a)) {
                     last = n;
                 }
                 visible = first.min(last)..last;
@@ -843,9 +850,18 @@ impl ChatApp {
                 });
             }
         });
-        area
+        let away = s.view.primed && !to_end && !ui.is_scrolled_to_end(&area);
+        let jump = away && view::to_end_button(ui, &c);
+        (area, jump)
         });
         s.view.area = Some(area);
+        if to_end {
+            ui.scroll_to_end(&area);
+        }
+        if jump {
+            s.view.to_end = true;
+            ui.request_repaint();
+        }
         if self.bench_scroll != 0.0 {
             ui.set_scroll_offset(&area, (ui.scroll_offset(&area) + self.bench_scroll).max(0.0));
             self.bench_scroll = 0.0;
@@ -987,6 +1003,60 @@ mod tests {
     fn with_cli(mut app: ChatApp) -> ChatApp {
         app.bins = vec![(CliKind::Claude, PathBuf::from("/usr/bin/true"))];
         app
+    }
+
+    /// Cuộn lên thì hiện nút cuộn xuống cuối; bấm thì về cuối, nút ẩn và lại bám theo tin mới. Ảnh
+    /// `BP_TO_END_SNAP` (`.dark.png` / `.light.png`) để xem bằng mắt.
+    #[test]
+    fn button_scrolls_back_to_the_end() {
+        struct Probe(Host, bool);
+        impl App for Probe {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0.ui(ui);
+                self.1 = self.0.0.sessions[0].view.area.is_some_and(|a| ui.is_scrolled_to_end(&a));
+            }
+        }
+        for dark in [true, false] {
+            let mut app = Probe(Host(with_cli(ChatApp::with_settings(std::env::temp_dir(), Settings::default()))), false);
+            for i in 0..40 {
+                app.0.0.sessions[0].items.push(Item::User(format!("Câu hỏi {i}")));
+                app.0.0.sessions[0].items.push(Item::Text(format!("Trả lời {i}: đoạn chữ đủ dài để xuống dòng trong khung chat hẹp của panel AI.")));
+            }
+            let mut target = Offscreen::new(460.0, 600.0, 1.0).unwrap();
+            let mut ctx = Context::new(if dark { Theme::dark() } else { Theme::light() });
+            let frames = |ctx: &mut Context, app: &mut Probe, target: &mut Offscreen| {
+                for _ in 0..4 {
+                    ctx.frame(target, app);
+                }
+            };
+            frames(&mut ctx, &mut app, &mut target);
+            assert!(app.1, "opens at the end");
+            app.0.0.bench_scroll = -1500.0;
+            frames(&mut ctx, &mut app, &mut target);
+            assert!(!app.1, "scrolled away");
+            let r = app.0.0.sessions[0].view.frame.unwrap().rect();
+            let button = (r.x + r.w / 2.0, r.y + r.h - 12.0 - 16.0);
+            if let Ok(out) = std::env::var("BP_TO_END_SNAP") {
+                let snap = target.snapshot();
+                let out = format!("{out}.{}.png", if dark { "dark" } else { "light" });
+                snapshot::write_png(std::path::Path::new(&out), snap.width, snap.height, &snap.pixels).unwrap();
+            }
+            ctx.input.pointer = Some(button);
+            ctx.frame(&mut target, &mut app);
+            ctx.input.pressed = true;
+            ctx.input.down = true;
+            ctx.frame(&mut target, &mut app);
+            ctx.input.pressed = false;
+            ctx.input.down = false;
+            ctx.input.released = true;
+            ctx.frame(&mut target, &mut app);
+            ctx.input.released = false;
+            frames(&mut ctx, &mut app, &mut target);
+            assert!(app.1, "the button scrolls to the end");
+            app.0.0.sessions[0].items.push(Item::Text("Tin mới\n\ndài\n\nra".into()));
+            frames(&mut ctx, &mut app, &mut target);
+            assert!(app.1, "follows new messages again");
+        }
     }
 
     /// Chuột phải lên câu trả lời của AI: trích cả tin (không bôi đen), hoặc đúng chữ đang chọn (bấm đúp một

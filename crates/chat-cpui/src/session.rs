@@ -103,6 +103,8 @@ pub struct ChatView {
     pub area: Option<cpui::Response>,
     /// Khối bọc vùng cuộn (cho kích thước vùng nhìn thấy).
     pub frame: Option<cpui::Response>,
+    /// Khung hình tới cuộn xuống cuối (vừa bấm nút cuộn xuống).
+    pub to_end: bool,
 }
 
 impl ChatView {

@@ -114,6 +114,16 @@ pub fn avatar(ui: &mut Ui<'_>, kind: CliKind, size: f32, c: &Chrome) {
     });
 }
 
+/// Nút tròn nổi giữa mép dưới khung chat: cuộn xuống tin mới nhất. Trả về `true` khi bấm.
+pub fn to_end_button(ui: &mut Ui<'_>, c: &Chrome) -> bool {
+    ui.row().self_end().justify_self_center().pb(12).children(|ui| {
+        ui.row().size(32, 32).center().rounded_full().bg(c.card).border(1, c.border).shadow_md().overflow_hidden().children(|ui| {
+            let label = t!("agent.scroll_to_end");
+            ui.button(&label).icon(IconName::ArrowDown).icon_only().ghost().tooltip(&label).clicked()
+        })
+    })
+}
+
 fn tool_icon(kind: ToolKind) -> IconName {
     match kind {
         ToolKind::Read => IconName::File,

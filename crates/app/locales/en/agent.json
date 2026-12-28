@@ -71,6 +71,7 @@
   "agent.quota.reset_now": "now",
   "agent.quote.header": "Quoted from {cli}'s reply",
   "agent.quote.remove": "Remove quote",
+  "agent.scroll_to_end": "Scroll to bottom",
   "agent.session.new": "New session",
   "agent.session.new_tooltip": "New session",
   "agent.starter.explain": "Explain how this repository is organized",

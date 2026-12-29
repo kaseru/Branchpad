@@ -1101,6 +1101,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// Thư mục thường đang mở mà bên trong có thêm repo (AI clone về): mở lại app vẫn là thư mục đó, không nhảy
+    /// sang repo con.
+    #[test]
+    fn plain_folder_stays_after_repo_appears_inside() {
+        let base = std::env::temp_dir().join(format!("bp-stay-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let base = base.canonicalize().unwrap();
+        let mut target = Offscreen::new(1200.0, 760.0, 1.0).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        let mut app = Workspace::new(Settings::default(), vec![base.clone()]);
+        ctx.frame(&mut target, &mut app);
+        let mut settings = Settings { repos: vec![base.clone()], active_repo: Some(base.clone()), ..Default::default() };
+        settings.repo_state.insert(app.tabs[0].workdir().to_path_buf(), app.tabs[0].saved_state());
+        let inner = base.join("inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::process::Command::new("git").arg("-C").arg(&inner).args(["init", "-q"]).output().unwrap();
+        let mut app = Workspace::new(settings, Vec::new());
+        ctx.frame(&mut target, &mut app);
+        assert_eq!(app.tabs.iter().map(|t| t.workdir()).collect::<Vec<_>>(), [base.as_path()]);
+        assert!(!app.tabs[0].repo.is_git());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// Kéo tab repo đầu sang chỗ tab thứ ba: đổi thứ tự, repo đang chọn vẫn là repo cũ.
     #[test]
     fn drag_repo_tab_to_reorder() {

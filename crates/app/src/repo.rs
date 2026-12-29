@@ -160,11 +160,13 @@ type Saved = std::collections::BTreeMap<PathBuf, branchpad_core::settings::RepoS
 impl Preload {
     /// Mở một đường dẫn (bản GPUI `resolve_folder`): là repo (hoặc nằm trong repo) thì một tab; không thì quét các
     /// repo bên trong và mở từng cái; không có repo nào thì mở như thư mục thường. Trả về (repo, kết quả).
+    /// Thư mục đã từng mở như thư mục thường (có trạng thái lưu) thì vẫn mở đúng nó, dù sau đó bên trong có thêm
+    /// repo (vd. AI vừa clone về): không thì mở lại app là mất tab và chat của thư mục đó.
     pub fn load_folder(path: &Path, saved: &Saved) -> Vec<(PathBuf, Result<Self, String>)> {
         if let Ok(repo) = Repo::open(path) {
             return vec![(path.to_path_buf(), Ok(Self::from_repo(repo, saved)))];
         }
-        let repos = if path.is_dir() { branchpad_core::repo_scan::find_git_repos(path) } else { Vec::new() };
+        let repos = if path.is_dir() && !saved.contains_key(path) { branchpad_core::repo_scan::find_git_repos(path) } else { Vec::new() };
         if repos.is_empty() {
             return vec![(path.to_path_buf(), Self::load(path, saved))];
         }

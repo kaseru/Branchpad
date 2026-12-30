@@ -1,4 +1,4 @@
-//! Cây file: tải dần từng thư mục khi mở, ẩn file trong .gitignore.
+//! Cây file: tải dần từng thư mục khi mở, hiện mọi file trên đĩa, đánh dấu file trong .gitignore.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -17,6 +17,8 @@ pub struct Entry {
     /// Đường dẫn tương đối so với gốc repo (dùng `/`).
     pub rel: String,
     pub is_dir: bool,
+    /// Nằm trong .gitignore (cây vẫn hiện, tô chữ mờ).
+    pub ignored: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -155,6 +157,7 @@ impl FileTree {
                 name,
                 path,
                 is_dir,
+                ignored: false,
             });
         }
         let rels: Vec<String> = entries
@@ -163,9 +166,9 @@ impl FileTree {
             .collect();
         match repo.ignored(&rels) {
             Ok(ignored) => {
-                entries.retain(|e| {
-                    !ignored.contains(&e.rel) && !ignored.contains(&format!("{}/", e.rel))
-                });
+                for e in &mut entries {
+                    e.ignored = ignored.contains(&e.rel) || ignored.contains(&format!("{}/", e.rel));
+                }
             }
             Err(e) => eprintln!("branchpad: cannot check .gitignore: {e}"),
         }
@@ -254,6 +257,10 @@ impl FileTree {
     ) {
         let mut dirs: HashSet<PathBuf> = HashSet::new();
         for p in changed {
+            // .gitignore đổi thì dấu `ignored` ở mọi thư mục con cũng có thể đổi.
+            if p.file_name().is_some_and(|n| n == ".gitignore") {
+                return self.refresh_all(repo);
+            }
             if let Some(parent) = p.parent() {
                 if self.children.contains_key(parent) {
                     dirs.insert(parent.to_path_buf());
@@ -374,5 +381,42 @@ pub fn reveal_in_finder(path: &Path) -> io::Result<()> {
         } else {
             Err(io::Error::other("Cannot open Finder"))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// File / thư mục trong .gitignore vẫn có trong cây (đánh dấu `ignored`), kể cả bên trong thư mục bị ignore;
+    /// `.git` thì ẩn; Cmd+P (`list_files`) vẫn bỏ qua chúng.
+    #[test]
+    fn ignored_entries_are_listed_and_marked() {
+        let dir = std::env::temp_dir().join(format!("bp-tree-ign-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("output")).unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        assert!(Command::new("git").arg("-C").arg(&dir).args(["init", "-q"]).status().unwrap().success());
+        std::fs::write(dir.join(".gitignore"), "output/\n*.log\n").unwrap();
+        std::fs::write(dir.join("output/a.wav"), "x").unwrap();
+        std::fs::write(dir.join("run.log"), "x").unwrap();
+        std::fs::write(dir.join("src/a.py"), "x").unwrap();
+        let repo = Repo::open(&dir).unwrap();
+        let mut tree = FileTree::new(&repo).unwrap();
+        let out = tree.root().join("output");
+        tree.toggle(&repo, &out).unwrap();
+        let rows: Vec<(String, bool)> = tree.rows().into_iter().map(|r| (r.entry.rel, r.entry.ignored)).collect();
+        let want = [("output", true), ("output/a.wav", true), ("src", false), (".gitignore", false), ("run.log", true)];
+        assert_eq!(rows, want.map(|(p, i)| (p.to_string(), i)));
+
+        let mut files = repo.list_files().unwrap();
+        files.sort();
+        assert_eq!(files, [".gitignore", "src/a.py"]);
+
+        // Bỏ một dòng khỏi .gitignore: mọi thư mục đã tải được đánh dấu lại, không chỉ thư mục gốc.
+        std::fs::write(dir.join(".gitignore"), "*.log\n").unwrap();
+        tree.refresh_paths(&repo, [&tree.root().join(".gitignore")]);
+        assert!(tree.rows().iter().all(|r| r.entry.ignored == (r.entry.rel == "run.log")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

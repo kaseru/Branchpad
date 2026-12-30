@@ -7,7 +7,7 @@ App macOS gốc, nhẹ, viết bằng Rust: git làm trên máy (không cần t�
 | Crate | Việc |
 |---|---|
 | `crates/git` (`branchpad-git`) | Gọi lệnh `git` có sẵn trên máy, đọc kết quả: status, log, đồ thị nhánh, diff + stage theo đoạn, nhánh/remote/tag, stash, worktree, merge/rebase/cherry-pick/revert/reset, patch, rebase tương tác, xung đột, blame, grep. Chỉ dùng thư viện chuẩn, có unit test. |
-| `crates/core` (`branchpad-core`) | Không phụ thuộc giao diện: cây file tải dần (ẩn file .gitignore), theo dõi file bằng FSEvents (không polling), tìm file mờ (Cmd+P), đánh dấu dòng thêm/sửa/xoá, chú thích dòng, lưu cài đặt. |
+| `crates/core` (`branchpad-core`) | Không phụ thuộc giao diện: cây file tải dần (file trong .gitignore hiện mờ), theo dõi file bằng FSEvents (không polling), tìm file mờ (Cmd+P), đánh dấu dòng thêm/sửa/xoá, chú thích dòng, lưu cài đặt. |
 | `crates/agent` (`branchpad-agent`) | Chạy Claude Code CLI / Codex CLI không tương tác trong repo, đọc sự kiện JSON theo dòng (không polling), dừng được cả nhóm tiến trình. Chỉ dùng thư viện chuẩn + serde_json, có unit test. |
 | `crates/app` (`branchpad`) | Giao diện CPUI (vẽ bằng CPU, bản vá ở `vendor/cpui`): tab repo, cột trái (Files · Thay đổi · Git), giữa (đồ thị + danh sách commit, dưới là chi tiết/diff), phải (trình soạn nhiều tab). Trình soạn tự viết, tô màu bằng tree-sitter. |
 | `crates/chat-cpui` (`branchpad-chat`) | Panel AI (khung chat) dùng trong app; chạy riêng được để thử (`cargo run -p branchpad-chat -- .`). |

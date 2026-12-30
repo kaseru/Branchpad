@@ -460,19 +460,21 @@ impl RepoTab {
             let r = row(ui, ("tree", &e.path), style::row_h(), sel, p, |pt, _| {
                 let (w, h) = pt.size();
                 let (fg, muted) = row_colors(p, sel);
+                // File trong .gitignore: chữ và biểu tượng mờ.
+                let dim = |c: cpui::Color| if e.ignored { c.alpha(0.5) } else { c };
                 let x = 10.0 + row_d.depth as f32 * 16.0;
                 if e.is_dir {
                     let chev = if row_d.expanded { IconName::ChevronDown } else { IconName::ChevronRight };
                     icon_v(pt, chev, x, h, 12.0, muted);
                     let ic = if row_d.expanded { IconName::FolderOpen } else { IconName::Folder };
-                    icon_v(pt, ic, x + 16.0, h, 16.0, folder_color());
+                    icon_v(pt, ic, x + 16.0, h, 16.0, dim(folder_color()));
                 } else {
                     let (ic, c) = file_icon(&e.name);
-                    icon_v(pt, ic, x + 16.0, h, 16.0, c);
+                    icon_v(pt, ic, x + 16.0, h, 16.0, dim(c));
                 }
                 let name_c = if sel && p.dark { fg } else { mark.map_or(fg, |m| status_color(m, p)) };
                 let label = fit(pt, font(), &e.name, w - x - 62.0);
-                text_v(pt, font(), x + 38.0, h, &label, name_c);
+                text_v(pt, font(), x + 38.0, h, &label, dim(name_c));
                 if let Some(m) = mark.filter(|_| !e.is_dir) {
                     let c = status_color(m, p);
                     pt.rounded(Rect::new(w - 22.0, (h - 16.0) / 2.0, 16.0, 16.0), 4.0, c.alpha(0.15));

@@ -49,6 +49,7 @@ Chép / dán đi qua XWayland (Ubuntu có sẵn).
 | Phím | Việc |
 |---|---|
 | Cmd+O / Cmd+Shift+W | Mở / đóng repo |
+| Cmd+Shift+O | Clone repo từ URL (chạy nền, xong thì mở thành tab) |
 | Cmd+Alt+← / → | Repo trước / sau |
 | Cmd+P | Mở file nhanh |
 | Cmd+N | File mới chưa đặt tên (hoặc bấm đúp chỗ trống trên thanh tab file); Cmd+S lần đầu mới hỏi nơi lưu |

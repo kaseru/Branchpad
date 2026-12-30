@@ -45,6 +45,8 @@ pub struct Settings {
     pub agent_allow_shell: bool,
     /// Bề rộng panel AI cạnh trình soạn (px), nhớ giữa các lần mở app.
     pub agent_panel_width: f32,
+    /// Thư mục cha của lần clone gần nhất.
+    pub clone_dir: Option<PathBuf>,
     /// Repo đang chọn theo đường dẫn (chỉ số `active` lệch khi có repo không mở được).
     pub active_repo: Option<PathBuf>,
     /// Trạng thái từng repo để mở lại đúng như lúc tắt app.
@@ -95,6 +97,7 @@ impl Default for Settings {
             agy_model: None,
             agent_allow_shell: false,
             agent_panel_width: 360.0,
+            clone_dir: None,
             active_repo: None,
             repo_state: BTreeMap::new(),
         }

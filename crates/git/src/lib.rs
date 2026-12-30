@@ -3,6 +3,7 @@
 //! Không phụ thuộc thư viện ngoài.
 
 mod blame;
+mod clone;
 mod conflict;
 mod diff;
 mod graph;
@@ -15,6 +16,7 @@ mod stash;
 mod status;
 
 pub use blame::{parse_blame, parse_grep, BlameLine, GrepMatch, GrepOpts};
+pub use clone::{clone_dir_name, clone_repo, looks_like_repo_url, CloneCancel, CloneProgress};
 pub use conflict::{
     conflict_count, parse_conflicts, render_markers, resolve, ConflictBlock, ConflictPart,
     Resolution,

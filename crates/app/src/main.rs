@@ -8,6 +8,7 @@ pub mod i18n;
 
 mod buffer;
 mod chat_hooks;
+mod clone_view;
 mod code;
 mod detail;
 mod editor;
@@ -37,6 +38,7 @@ cpui::actions! {
     /// Lệnh có phím tắt / nút / menu.
     pub enum Command {
         OpenFolder = "open_folder",
+        CloneRepo = "clone_repo",
         CloseRepo = "close_repo",
         NextRepo = "next_repo",
         PrevRepo = "prev_repo",
@@ -76,6 +78,7 @@ cpui::actions! {
 fn keymap() -> Keymap {
     Keymap::new()
         .bind("mod-o", Command::OpenFolder)
+        .bind("mod-shift-o", Command::CloneRepo)
         .bind("mod-shift-w", Command::CloseRepo)
         .bind("mod-alt-right", Command::NextRepo)
         .bind("mod-alt-left", Command::PrevRepo)
@@ -149,6 +152,7 @@ fn menu_bar(km: &Keymap) -> Vec<NativeMenu> {
             t!("actions.menu.file"),
             vec![
                 Cmd(t!("actions.file.open_folder"), Command::OpenFolder),
+                Cmd(t!("actions.file.clone"), Command::CloneRepo),
                 Cmd(t!("actions.file.new_file"), Command::NewFile),
                 Cmd(t!("actions.file.quick_open"), Command::QuickOpen),
                 Sep,

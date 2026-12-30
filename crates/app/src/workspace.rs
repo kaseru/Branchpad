@@ -72,6 +72,8 @@ pub struct Workspace {
     title_hover: Option<crate::title_buttons::TitleButton>,
     /// Hẹn tắt máy khi AI chạy xong (nút nguồn trên thanh tab repo).
     shutdown: crate::shutdown::AutoShutdown,
+    /// Hộp clone repo và các lần clone đang chạy.
+    pub clone_view: crate::clone_view::CloneView,
 }
 
 impl Workspace {
@@ -107,6 +109,7 @@ impl Workspace {
             tab_close_hover: None,
             title_hover: None,
             shutdown: Default::default(),
+            clone_view: Default::default(),
         }
     }
 
@@ -287,6 +290,16 @@ impl Workspace {
                 self.open(ui, p);
             }
         }
+        if ui.action(Command::CloneRepo) {
+            let parent = self.clone_parent();
+            self.clone_view.open(ui, &parent);
+        }
+        if let Some(parent) = self.clone_view.dialog(ui) {
+            self.settings.clone_dir = Some(parent);
+        }
+        for path in self.clone_view.poll() {
+            self.open(ui, path);
+        }
         // Mở worktree / repo khác từ một tab (menu worktree).
         let requested: Vec<PathBuf> = self.tabs.iter_mut().flat_map(|t| t.open_requests.drain(..)).collect();
         for p in requested {
@@ -313,6 +326,12 @@ impl Workspace {
                 self.ask_close(self.active);
             }
         }
+    }
+
+    /// Thư mục cha điền sẵn khi clone: của lần clone trước, không thì cạnh repo đang chọn, không thì thư mục nhà.
+    fn clone_parent(&self) -> PathBuf {
+        let beside = || self.tabs.get(self.active).and_then(|t| t.workdir().parent()).map(Path::to_path_buf);
+        self.settings.clone_dir.clone().or_else(beside).or_else(std::env::home_dir).unwrap_or_default()
     }
 
     /// Đóng tab repo: luôn hỏi trước (như bản GPUI); còn file chưa lưu thì cảnh báo đỏ.
@@ -599,6 +618,7 @@ impl Workspace {
                     }
                 }
                 ui.button("").icon(IconName::Plus).small().ghost().tooltip(t!("workspace.open_folder.tooltip", keys = crate::i18n::keys("mod-o"))).action(Command::OpenFolder);
+                ui.button("").icon(IconName::Download).small().ghost().tooltip(t!("clone.tooltip", keys = crate::i18n::keys("mod-shift-o"))).action(Command::CloneRepo);
             });
             ui.row().w(8).children(|_| {});
             // Hẹn tắt máy: chỉ hiện khi có AI đang chạy (hoặc đã hẹn), sáng màu nhấn khi đã hẹn.
@@ -715,11 +735,12 @@ impl Workspace {
             });
             ui.row().gap(12).items_center().children(|ui| {
                 ui.button(t!("workspace.open_folder.label")).icon(IconName::FolderOpen).primary().action(Command::OpenFolder);
+                ui.button(t!("clone.open")).icon(IconName::Download).action(Command::CloneRepo);
                 ui.button(t!("settings.title")).icon(IconName::Settings).ghost().action(Command::OpenSettings);
             });
             // Gợi ý phím tắt (bản GPUI `workspace.rs:1100`).
             ui.row().p(12).gap(16).items_center().rounded_lg().bg(p.card).border(1, p.border).children(|ui| {
-                for (key, label) in [("mod-o", t!("actions.file.open_folder")), ("mod-p", t!("actions.file.quick_open")), ("mod-,", t!("actions.app.settings"))] {
+                for (key, label) in [("mod-o", t!("actions.file.open_folder")), ("mod-shift-o", t!("actions.file.clone")), ("mod-p", t!("actions.file.quick_open")), ("mod-,", t!("actions.app.settings"))] {
                     ui.row().gap(6).items_center().children(|ui| {
                         ui.kbd(crate::i18n::keys(key));
                         ui.text(label).muted().text_size(XS);
@@ -781,6 +802,7 @@ impl App for Workspace {
                     close_errors = ui.button(t!("common.close")).small().ghost().clicked();
                 });
             }
+            self.clone_view.strips(ui);
             let boot = self.restoring() || (self.tabs.is_empty() && !self.loading.is_empty());
             match self.tabs.get_mut(self.active) {
                 _ if boot => Self::loading_screen(ui, self.loading.len()),
@@ -803,11 +825,12 @@ impl App for Workspace {
         }
         // File / thư mục hệ điều hành gửi tới (macOS: Open With, thả lên icon Dock, `open -a Branchpad path`, bản GPUI
         // `main.rs:95`; Linux: tiến trình `branchpad path` mở sau, xem `single_instance`).
+        // Hàng đợi chung cả tiến trình: trong test để yên cho test của `single_instance`.
         #[cfg(target_os = "linux")]
-        if crate::single_instance::take_focus_request() {
+        if !cfg!(test) && crate::single_instance::take_focus_request() {
             ui.focus_window();
         }
-        let opened = cpui::take_opened_files();
+        let opened = if cfg!(test) { Vec::new() } else { cpui::take_opened_files() };
         if !opened.is_empty() {
             self.open_dropped(ui, &opened);
         }

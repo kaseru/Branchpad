@@ -23,6 +23,7 @@
   "actions.file.close_repo": "Close Repository",
   "actions.file.close_tab": "Close File Tab",
   "actions.file.open_folder": "Open Folder…",
+  "actions.file.clone": "Clone Repository…",
   "actions.file.quick_open": "Quick Open…",
   "actions.file.save": "Save",
   "actions.git.refresh": "Refresh",

@@ -92,7 +92,7 @@ pub fn git_binary() -> &'static Path {
     })
 }
 
-fn base_command(dir: &Path) -> Command {
+pub(crate) fn base_command(dir: &Path) -> Command {
     let mut cmd = Command::new(git_binary());
     cmd.current_dir(dir)
         .args([
@@ -113,6 +113,20 @@ fn base_command(dir: &Path) -> Command {
         .env("SSH_ASKPASS_REQUIRE", "never")
         .stdin(Stdio::null());
     cmd
+}
+
+/// Nếu người dùng chưa tự đặt lệnh ssh thì dùng `BatchMode` để ssh không
+/// bao giờ hỏi mật khẩu (key trong ssh-agent/keychain vẫn dùng được).
+pub(crate) fn batch_ssh_command(dir: &Path) -> Option<String> {
+    if std::env::var_os("GIT_SSH_COMMAND").is_some() || std::env::var_os("GIT_SSH").is_some() {
+        return None;
+    }
+    let configured = base_command(dir)
+        .args(["config", "--get", "core.sshCommand"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    configured.trim().is_empty().then(|| "ssh -o BatchMode=yes".into())
 }
 
 /// Một repo git trên máy.
@@ -156,7 +170,7 @@ impl Repo {
             ssh_command: None,
             is_git: true,
         };
-        repo.ssh_command = repo.batch_ssh_command();
+        repo.ssh_command = batch_ssh_command(&repo.workdir);
         Ok(repo)
     }
 
@@ -198,23 +212,6 @@ impl Repo {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| self.workdir.to_string_lossy().into_owned())
-    }
-
-    /// Nếu người dùng chưa tự đặt lệnh ssh thì dùng `BatchMode` để ssh không
-    /// bao giờ hỏi mật khẩu (key trong ssh-agent/keychain vẫn dùng được).
-    fn batch_ssh_command(&self) -> Option<String> {
-        if std::env::var_os("GIT_SSH_COMMAND").is_some() || std::env::var_os("GIT_SSH").is_some()
-        {
-            return None;
-        }
-        let configured = self
-            .run_codes(&["config", "--get", "core.sshCommand"], &[0, 1])
-            .unwrap_or_default();
-        if configured.trim().is_empty() {
-            Some("ssh -o BatchMode=yes".into())
-        } else {
-            None
-        }
     }
 
     fn command(&self, args: &[&str], envs: &[(&str, &str)]) -> Command {

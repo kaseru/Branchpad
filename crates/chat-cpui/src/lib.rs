@@ -794,6 +794,11 @@ impl ChatApp {
             let prime = !s.view.primed;
             let mut visible = 0..n;
             if !prime && viewport > 0.0 {
+                // Dòng chưa đo (tin mới rất dài, vừa đổi bề rộng) có thể cao hơn ước lượng nhiều màn: vị trí cuộn thật
+                // vượt quá tổng ước lượng thì không dòng nào được dựng, nên không bao giờ đo được và khung hình nhảy
+                // qua lại mãi. Chặn lại để các dòng cuối luôn được dựng.
+                let total: f32 = rows.iter().map(|r| s.view.height(r.0)).sum();
+                let offset = offset.min((total - viewport).max(0.0));
                 let (lo, hi) = (offset - viewport, offset + 2.0 * viewport);
                 let mut top = 0.0;
                 let mut first = n;
@@ -1056,6 +1061,77 @@ mod tests {
             app.0.0.sessions[0].items.push(Item::Text("Tin mới\n\ndài\n\nra".into()));
             frames(&mut ctx, &mut app, &mut target);
             assert!(app.1, "follows new messages again");
+        }
+    }
+
+    /// Tin trả lời cao hơn nhiều màn tới một lần (hoặc tới lúc khung chat đang ẩn): vẫn bám cuối, cuộn được, và
+    /// đứng yên chứ không nhảy qua lại vì dòng mới chưa đo chỉ có chiều cao ước lượng.
+    #[test]
+    fn a_very_tall_reply_stays_scrollable() {
+        struct Probe(Host, bool, f32, bool);
+        impl App for Probe {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                if self.3 {
+                    self.0.0.poll();
+                    return;
+                }
+                self.0.ui(ui);
+                if let Some(a) = self.0.0.sessions[0].view.area {
+                    self.1 = ui.is_scrolled_to_end(&a);
+                    self.2 = ui.scroll_offset(&a);
+                }
+            }
+        }
+        let song = "## Bài hát\n\n**Style:** `Tet dance pop`\n\n```\n[Verse]\nTing ting! Xuân sang rồi\nCháu chúc bác cười\n```\n\n".repeat(60);
+        for hidden in [false, true] {
+            for (w, h) in [(460.0, 600.0), (1530.0, 1370.0)] {
+                let mut app = Probe(Host(with_cli(ChatApp::with_settings(std::env::temp_dir(), Settings::default()))), false, 0.0, false);
+                let items = |app: &mut Probe, new: Vec<Item>| app.0.0.sessions[0].items.extend(new);
+                items(&mut app, vec![Item::User("ý tưởng".into()), Item::Text("Dạ, 5 ý tưởng.\n\n".repeat(30)), Item::TurnEnd { ok: true, text: "Done".into() }]);
+                let mut target = Offscreen::new(w, h, 1.0).unwrap();
+                let mut ctx = Context::new(Theme::dark());
+                for _ in 0..6 {
+                    ctx.frame(&mut target, &mut app);
+                }
+                items(&mut app, vec![Item::User("viết lời".into())]);
+                for _ in 0..4 {
+                    ctx.frame(&mut target, &mut app);
+                }
+                app.3 = hidden;
+                ctx.frame(&mut target, &mut app);
+                items(&mut app, vec![Item::Text(song.clone()), Item::TurnEnd { ok: true, text: "Done".into() }]);
+                ctx.frame(&mut target, &mut app);
+                app.3 = false;
+                let mut trace = Vec::new();
+                for _ in 0..12 {
+                    ctx.frame(&mut target, &mut app);
+                    trace.push((app.1, app.2));
+                }
+                let case = format!("hidden {hidden} {w}x{h}: {trace:?}");
+                assert!(app.1 && app.2 > 3.0 * h, "at the end: {case}");
+                assert!(trace[4..].iter().all(|t| *t == trace[4]), "settled: {case}");
+                app.0.0.bench_scroll = -h;
+                let end = app.2;
+                for _ in 0..4 {
+                    ctx.frame(&mut target, &mut app);
+                }
+                assert!(!app.1 && (end - h - app.2).abs() < 2.0, "scrolls up from {end} to {}", app.2);
+                // Thu hẹp cửa sổ: các dòng cao thêm nhiều màn, vẫn bám cuối và đứng yên.
+                app.0.0.sessions[0].view.to_end = true;
+                for _ in 0..4 {
+                    ctx.frame(&mut target, &mut app);
+                }
+                let mut target = Offscreen::new(320.0, h, 1.0).unwrap();
+                for _ in 0..8 {
+                    ctx.frame(&mut target, &mut app);
+                }
+                let end = app.2;
+                app.0.0.bench_scroll = -h;
+                for _ in 0..4 {
+                    ctx.frame(&mut target, &mut app);
+                }
+                assert!((end - h - app.2).abs() < 2.0, "after resize: scrolls up from {end} to {}", app.2);
+            }
         }
     }
 

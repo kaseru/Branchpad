@@ -61,4 +61,9 @@ Bản gốc: crate `cpui` 0.1.4 trên crates.io, dùng qua `[patch.crates-io]` t
   nó (Wayland `xdg_activation_v1.activate`, X11 tin `remove: ID=…`). Bản gốc không đọc token: GNOME hiện con trỏ
   "đang mở" tới khi hết giờ chờ, và trên Wayland cửa sổ đang chạy không lên trước được khi mở file từ chỗ khác.
 
+- `src/platform/linux/badge.rs` + `src/platform/linux/dbus.rs` (`signal`, `Writer::i64`) + `src/platform.rs`
+  (`desktop_id`, `set_badge`): `Ui::set_badge` có tác dụng trên Linux, gửi tín hiệu D-Bus
+  `com.canonical.Unity.LauncherEntry.Update` (dock Ubuntu, Dash to Dock, KDE); chỉ hiện được số nguyên. Dock tìm icon
+  theo `<app_id>.desktop`, không đặt `app_id` thì theo tên file chạy. Bản gốc bỏ qua badge trên Linux.
+
 Lên phiên bản cpui mới: bỏ patch nếu bản mới đã có giới hạn frame, không thì chép lại các chỗ `[Branchpad]`.

@@ -400,10 +400,23 @@ pub(crate) fn set_app_id(id: &str) {
     windows::set_app_id(id);
 }
 
+/// [Branchpad] The identity windows get on Linux and other Unix desktops: `app_id`, or else the
+/// executable's name, which X11 would take without one.
+#[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
+pub(crate) fn desktop_id(app_id: Option<&str>) -> Option<String> {
+    let executable = || {
+        let path = std::env::args_os().next()?;
+        Some(std::path::Path::new(&path).file_name()?.to_str()?.to_owned())
+    };
+    app_id.map(str::to_owned).or_else(executable)
+}
+
 /// Shows `text` as the application badge, on its icon or on the taskbar buttons of `targets`,
-/// drawn in `ink` on `fill` where CPUI draws it (Windows); `None` removes it.
+/// drawn in `ink` on `fill` where CPUI draws it (Windows); `None` removes it. Linux docks find the
+/// icon by `app_id`.
 #[cfg_attr(not(windows), allow(unused_variables))]
 pub(crate) fn set_badge<'a>(
+    app_id: Option<&str>,
     targets: impl Iterator<Item = &'a Window>,
     text: Option<&str>,
     fill: Color,
@@ -411,6 +424,10 @@ pub(crate) fn set_badge<'a>(
 ) {
     #[cfg(target_os = "macos")]
     apple::dock::set_badge(text);
+    #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
+    if let Some(id) = desktop_id(app_id) {
+        linux::badge::set(&id, text);
+    }
     #[cfg(windows)]
     windows::badge::set(
         targets,

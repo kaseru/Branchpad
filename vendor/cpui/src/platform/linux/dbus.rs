@@ -123,6 +123,12 @@ impl Writer {
         self.0.extend(value.to_le_bytes());
     }
 
+    /// [Branchpad] A 64-bit integer, `x`.
+    pub(super) fn i64(&mut self, value: i64) {
+        self.align(8);
+        self.0.extend(value.to_le_bytes());
+    }
+
     pub(super) fn bool(&mut self, value: bool) {
         self.u32(u32::from(value));
     }
@@ -198,9 +204,37 @@ pub(super) fn call(
     signature: &str,
     body: Writer,
 ) -> Vec<u8> {
+    message(1, serial, Some(destination), path, interface, member, signature, body)
+}
+
+/// [Branchpad] A signal `member` of `interface` from the object `path`, to whoever listens, with the
+/// body `body` of type `signature`.
+pub(super) fn signal(
+    serial: u32,
+    path: &str,
+    interface: &str,
+    member: &str,
+    signature: &str,
+    body: Writer,
+) -> Vec<u8> {
+    message(4, serial, None, path, interface, member, signature, body)
+}
+
+/// A message of type `kind`: 1 for a method call, 4 for a signal.
+#[allow(clippy::too_many_arguments)]
+fn message(
+    kind: u8,
+    serial: u32,
+    destination: Option<&str>,
+    path: &str,
+    interface: &str,
+    member: &str,
+    signature: &str,
+    body: Writer,
+) -> Vec<u8> {
     let mut message = Writer::default();
-    // Little endian, method call, no flags, protocol 1.
-    message.0.extend([b'l', 1, 0, 1]);
+    // Little endian, the type, no flags, protocol 1.
+    message.0.extend([b'l', kind, 0, 1]);
     message.u32(body.0.len() as u32);
     message.u32(serial);
     // Header field array: reserve the length, fill it in later.
@@ -209,7 +243,9 @@ pub(super) fn call(
     message.field(1, "o", path);
     message.field(2, "s", interface);
     message.field(3, "s", member);
-    message.field(6, "s", destination);
+    if let Some(destination) = destination {
+        message.field(6, "s", destination);
+    }
     if !signature.is_empty() {
         message.field(8, "g", signature);
     }
@@ -358,7 +394,7 @@ impl<'a> Body<'a> {
         Body { bytes, at: 0, big }
     }
 
-    fn align(&mut self, to: usize) {
+    pub(super) fn align(&mut self, to: usize) {
         self.at = self.at.next_multiple_of(to);
     }
 

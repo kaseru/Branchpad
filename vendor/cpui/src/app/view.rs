@@ -408,14 +408,9 @@ impl View {
         }
         #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
         {
-            // Both the Wayland and the X11 name. X11 would take the executable's without one, so
-            // Wayland takes it too.
+            // Both the Wayland and the X11 name.
             use winit::platform::wayland::WindowAttributesExtWayland;
-            let executable = || {
-                let path = std::env::args_os().next()?;
-                Some(std::path::Path::new(&path).file_name()?.to_str()?.to_owned())
-            };
-            if let Some(id) = app_id.map(str::to_owned).or_else(executable) {
+            if let Some(id) = platform::desktop_id(app_id) {
                 attributes = attributes.with_name(id.clone(), id);
             }
             // [Branchpad] Token kích hoạt của desktop (`cpui::set_activation_token`): cửa sổ nhận focus và desktop

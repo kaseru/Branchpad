@@ -431,8 +431,9 @@ impl Ui<'_> {
     /// Shows `text`, such as a count of unread items, on the application's icon after the frame:
     /// in the Dock on macOS, and over each window's taskbar button on Windows, where it fits
     /// about two characters. The badge stays until changed or [`Self::clear_badge`]. Setting the
-    /// same text again, as every frame may, costs nothing. Ignored on Linux, which has no common
-    /// badge, on the web and on mobile.
+    /// same text again, as every frame may, costs nothing. On Linux, docks that follow Unity's
+    /// launcher protocol (Ubuntu's, Dash to Dock, KDE) show whole numbers only. Ignored on the web
+    /// and on mobile.
     ///
     /// # Examples
     ///

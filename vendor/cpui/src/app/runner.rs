@@ -315,7 +315,8 @@ impl<A: App> Runner<A> {
             let theme = self.views[index].ctx.theme();
             let (fill, ink) = (theme.danger, theme.danger_foreground);
             let windows = self.views.iter().filter_map(|v| v.window().map(|w| &**w));
-            platform::set_badge(windows, self.badge.as_deref(), fill, ink);
+            let app_id = self.shared.app_id.as_deref();
+            platform::set_badge(app_id, windows, self.badge.as_deref(), fill, ink);
         }
         let key = self.views[index].key;
         let requests = Requests {
